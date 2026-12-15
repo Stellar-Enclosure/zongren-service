@@ -1,0 +1,317 @@
+package top.egon.cola.tianshi.zongren.infrastructure.persistence;
+
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
+import org.springframework.stereotype.Repository;
+import top.egon.cola.tianshi.zongren.common.ZongrenPageData;
+import top.egon.cola.tianshi.zongren.domain.gateway.CustomerGateway;
+import top.egon.cola.tianshi.zongren.domain.model.Customer;
+import top.egon.cola.tianshi.zongren.domain.model.CustomerIdentity;
+import top.egon.cola.tianshi.zongren.domain.model.CustomerQueryFilter;
+import top.egon.cola.tianshi.zongren.domain.model.OverviewStats;
+
+import java.sql.PreparedStatement;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+
+import static top.egon.cola.tianshi.zongren.infrastructure.persistence.JdbcTimestampHelper.readInstant;
+import static top.egon.cola.tianshi.zongren.infrastructure.persistence.JdbcTimestampHelper.toUtcOffset;
+
+@Repository
+@RequiredArgsConstructor
+public class JdbcCustomerGateway implements CustomerGateway {
+
+    private static final RowMapper<Customer> CUSTOMER_MAPPER = (rs, rowNum) -> Customer.builder()
+            .id(rs.getLong("id"))
+            .tenantId(rs.getLong("tenant_id"))
+            .customerNo(rs.getString("customer_no"))
+            .email(rs.getString("email"))
+            .passwordHash(rs.getString("password_hash"))
+            .nickname(rs.getString("nickname"))
+            .avatarUrl(rs.getString("avatar_url"))
+            .locale(rs.getString("locale"))
+            .eduVerified(rs.getBoolean("edu_verified"))
+            .eduDomain(rs.getString("edu_domain"))
+            .registerAppCode(rs.getString("register_app_code"))
+            .registerSource(rs.getString("register_source"))
+            .status(rs.getString("status"))
+            .lastLoginAt(readInstant(rs, "last_login_at"))
+            .createdAt(readInstant(rs, "created_at"))
+            .updatedAt(readInstant(rs, "updated_at"))
+            .build();
+
+    private static final RowMapper<CustomerIdentity> IDENTITY_MAPPER = (rs, rowNum) -> CustomerIdentity.builder()
+            .id(rs.getLong("id"))
+            .tenantId(rs.getLong("tenant_id"))
+            .customerId(rs.getLong("customer_id"))
+            .identityType(rs.getString("identity_type"))
+            .identifier(rs.getString("identifier"))
+            .verified(rs.getBoolean("verified"))
+            .verifiedAt(readInstant(rs, "verified_at"))
+            .createdAt(readInstant(rs, "created_at"))
+            .build();
+
+    private final JdbcTemplate jdbcTemplate;
+
+    @Override
+    public Optional<Customer> findByEmail(long tenantId, String normalizedEmail) {
+        if (normalizedEmail == null || normalizedEmail.isBlank()) {
+            return Optional.empty();
+        }
+        List<Customer> list = jdbcTemplate.query(
+                "SELECT * FROM zr_customer WHERE tenant_id = ? AND email = ?",
+                CUSTOMER_MAPPER,
+                tenantId,
+                normalizedEmail.trim().toLowerCase(Locale.ROOT)
+        );
+        return list.stream().findFirst();
+    }
+
+    @Override
+    public Optional<Customer> findById(long tenantId, long customerId) {
+        List<Customer> list = jdbcTemplate.query(
+                "SELECT * FROM zr_customer WHERE tenant_id = ? AND id = ?",
+                CUSTOMER_MAPPER,
+                tenantId,
+                customerId
+        );
+        return list.stream().findFirst();
+    }
+
+    @Override
+    public Customer create(Customer customer) {
+        Instant now = customer.getCreatedAt() != null ? customer.getCreatedAt() : Instant.now();
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        String sql = """
+                INSERT INTO zr_customer (
+                    tenant_id, customer_no, email, password_hash, nickname, avatar_url,
+                    locale, edu_verified, edu_domain, register_app_code, register_source,
+                    status, last_login_at, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """;
+        jdbcTemplate.update(con -> {
+            PreparedStatement ps = con.prepareStatement(sql, new String[]{"id"});
+            ps.setLong(1, customer.getTenantId());
+            ps.setString(2, customer.getCustomerNo());
+            ps.setString(3, customer.getEmail());
+            ps.setString(4, customer.getPasswordHash() == null ? "" : customer.getPasswordHash());
+            ps.setString(5, customer.getNickname());
+            ps.setString(6, customer.getAvatarUrl() == null ? "" : customer.getAvatarUrl());
+            ps.setString(7, customer.getLocale() == null ? "zh-CN" : customer.getLocale());
+            ps.setBoolean(8, customer.isEduVerified());
+            ps.setString(9, customer.getEduDomain() == null ? "" : customer.getEduDomain());
+            ps.setString(10, customer.getRegisterAppCode() == null ? "smart-reader" : customer.getRegisterAppCode());
+            ps.setString(11, customer.getRegisterSource() == null ? "EMAIL_OTP" : customer.getRegisterSource());
+            ps.setString(12, customer.getStatus() == null ? "ACTIVE" : customer.getStatus());
+            ps.setObject(13, toUtcOffset(customer.getLastLoginAt()));
+            ps.setObject(14, toUtcOffset(now));
+            ps.setObject(15, toUtcOffset(now));
+            return ps;
+        }, keyHolder);
+        Number key = keyHolder.getKey();
+        if (key == null) {
+            throw new IllegalStateException("Failed to retrieve generated id for zr_customer");
+        }
+        return findById(customer.getTenantId(), key.longValue()).orElseThrow();
+    }
+
+    @Override
+    public Customer updateProfile(
+            long tenantId,
+            long customerId,
+            String nickname,
+            String avatarUrl,
+            String locale,
+            String passwordHash,
+            Instant now
+    ) {
+        jdbcTemplate.update("""
+                        UPDATE zr_customer
+                        SET nickname = ?,
+                            avatar_url = ?,
+                            locale = ?,
+                            password_hash = ?,
+                            updated_at = ?
+                        WHERE tenant_id = ? AND id = ?
+                        """,
+                nickname,
+                avatarUrl == null ? "" : avatarUrl,
+                locale == null ? "zh-CN" : locale,
+                passwordHash == null ? "" : passwordHash,
+                toUtcOffset(now),
+                tenantId,
+                customerId
+        );
+        return findById(tenantId, customerId).orElseThrow();
+    }
+
+    @Override
+    public void updateLoginAndEdu(long tenantId, long customerId, boolean eduVerified, String eduDomain, Instant loginAt) {
+        jdbcTemplate.update("""
+                        UPDATE zr_customer
+                        SET edu_verified = ?,
+                            edu_domain = ?,
+                            last_login_at = ?,
+                            updated_at = ?
+                        WHERE tenant_id = ? AND id = ?
+                        """,
+                eduVerified,
+                eduDomain == null ? "" : eduDomain,
+                toUtcOffset(loginAt),
+                toUtcOffset(loginAt),
+                tenantId,
+                customerId
+        );
+    }
+
+    @Override
+    public Customer updateStatus(long tenantId, long customerId, String status, Instant now) {
+        jdbcTemplate.update("""
+                        UPDATE zr_customer
+                        SET status = ?,
+                            updated_at = ?
+                        WHERE tenant_id = ? AND id = ?
+                        """,
+                status,
+                toUtcOffset(now),
+                tenantId,
+                customerId
+        );
+        return findById(tenantId, customerId).orElseThrow();
+    }
+
+    @Override
+    public void upsertIdentity(CustomerIdentity identity) {
+        Instant now = identity.getCreatedAt() != null ? identity.getCreatedAt() : Instant.now();
+        List<Long> existing = jdbcTemplate.query(
+                "SELECT id FROM zr_customer_identity WHERE tenant_id = ? AND identity_type = ? AND identifier = ?",
+                (rs, rowNum) -> rs.getLong("id"),
+                identity.getTenantId(),
+                identity.getIdentityType(),
+                identity.getIdentifier()
+        );
+        if (!existing.isEmpty()) {
+            jdbcTemplate.update("""
+                            UPDATE zr_customer_identity
+                            SET customer_id = ?,
+                                verified = ?,
+                                verified_at = ?
+                            WHERE id = ?
+                            """,
+                    identity.getCustomerId(),
+                    identity.isVerified(),
+                    toUtcOffset(identity.getVerifiedAt()),
+                    existing.get(0)
+            );
+            return;
+        }
+        jdbcTemplate.update("""
+                        INSERT INTO zr_customer_identity (
+                            tenant_id, customer_id, identity_type, identifier, verified, verified_at, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                identity.getTenantId(),
+                identity.getCustomerId(),
+                identity.getIdentityType(),
+                identity.getIdentifier(),
+                identity.isVerified(),
+                toUtcOffset(identity.getVerifiedAt()),
+                toUtcOffset(now)
+        );
+    }
+
+    @Override
+    public List<CustomerIdentity> listIdentities(long tenantId, long customerId) {
+        return jdbcTemplate.query(
+                "SELECT * FROM zr_customer_identity WHERE tenant_id = ? AND customer_id = ? ORDER BY id ASC",
+                IDENTITY_MAPPER,
+                tenantId,
+                customerId
+        );
+    }
+
+    @Override
+    public ZongrenPageData<Customer> queryPage(CustomerQueryFilter filter) {
+        int pageNo = Math.max(1, filter.pageNo());
+        int pageSize = Math.min(200, Math.max(1, filter.pageSize()));
+
+        StringBuilder where = new StringBuilder(" WHERE tenant_id = ?");
+        List<Object> params = new ArrayList<>();
+        params.add(filter.tenantId());
+
+        if (filter.keyword() != null && !filter.keyword().isBlank()) {
+            String pattern = "%" + filter.keyword().trim().toLowerCase(Locale.ROOT) + "%";
+            where.append(" AND (LOWER(email) LIKE ? OR LOWER(nickname) LIKE ? OR LOWER(customer_no) LIKE ?)");
+            params.add(pattern);
+            params.add(pattern);
+            params.add(pattern);
+        }
+        if (filter.status() != null && !filter.status().isBlank()) {
+            where.append(" AND status = ?");
+            params.add(filter.status().trim().toUpperCase(Locale.ROOT));
+        }
+        if (filter.eduVerified() != null) {
+            where.append(" AND edu_verified = ?");
+            params.add(filter.eduVerified());
+        }
+        if (filter.appCode() != null && !filter.appCode().isBlank()) {
+            where.append(" AND register_app_code = ?");
+            params.add(filter.appCode().trim().toLowerCase(Locale.ROOT));
+        }
+
+        Long total = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM zr_customer" + where,
+                Long.class,
+                params.toArray()
+        );
+        long effTotal = total == null ? 0L : total;
+        if (effTotal == 0L) {
+            return new ZongrenPageData<>(List.of(), 0L, pageNo, pageSize);
+        }
+
+        List<Object> pageParams = new ArrayList<>(params);
+        pageParams.add(pageSize);
+        pageParams.add((pageNo - 1) * pageSize);
+
+        List<Customer> records = jdbcTemplate.query(
+                "SELECT * FROM zr_customer" + where + " ORDER BY id DESC LIMIT ? OFFSET ?",
+                CUSTOMER_MAPPER,
+                pageParams.toArray()
+        );
+        return new ZongrenPageData<>(records, effTotal, pageNo, pageSize);
+    }
+
+    @Override
+    public OverviewStats queryOverviewStats(long tenantId, Instant todayStartUtc, Instant now) {
+        long total = count("SELECT COUNT(*) FROM zr_customer WHERE tenant_id = ?", tenantId);
+        long active = count("SELECT COUNT(*) FROM zr_customer WHERE tenant_id = ? AND status = 'ACTIVE'", tenantId);
+        long suspended = count("SELECT COUNT(*) FROM zr_customer WHERE tenant_id = ? AND status = 'SUSPENDED'", tenantId);
+        long edu = count("SELECT COUNT(*) FROM zr_customer WHERE tenant_id = ? AND edu_verified = TRUE", tenantId);
+        long todayNew = count(
+                "SELECT COUNT(*) FROM zr_customer WHERE tenant_id = ? AND created_at >= ?",
+                tenantId,
+                toUtcOffset(todayStartUtc)
+        );
+        long onlineSessions = count(
+                "SELECT COUNT(*) FROM zr_device_session WHERE tenant_id = ? AND revoked = FALSE AND expires_at > ?",
+                tenantId,
+                toUtcOffset(now)
+        );
+        long activeApps = count(
+                "SELECT COUNT(*) FROM zr_client_app WHERE tenant_id = ? AND status = 'ACTIVE'",
+                tenantId
+        );
+        return new OverviewStats(total, active, suspended, edu, todayNew, onlineSessions, activeApps);
+    }
+
+    private long count(String sql, Object... args) {
+        Long val = jdbcTemplate.queryForObject(sql, Long.class, args);
+        return val == null ? 0L : val;
+    }
+}

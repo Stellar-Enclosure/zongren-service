@@ -1,0 +1,14 @@
+include:
+  - project: stellar-enclosure/foundation/ci-templates
+    ref: "3191fc4264dd38a706c9a190239c43192d88644a"
+    file: /templates/java-service.yml
+
+variables:
+  STELLAR_CI_TEMPLATE_REF: "3191fc4264dd38a706c9a190239c43192d88644a"
+  STELLAR_MAVEN_SKIP_TESTS: "false"
+  MAVEN_ARGS: ""
+  STELLAR_IMAGE: zongren
+  STELLAR_MAVEN_MODULES: ":zongren-service-starter"
+  STELLAR_JAR_PATH: zongren-service-starter/target/zongren-service-starter-0.1.0.jar
+  STELLAR_DOCKERFILE: deploy/container/Dockerfile
+  STELLAR_GENERATE_WORKER_PROBE: "false"

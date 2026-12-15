@@ -1,0 +1,114 @@
+server:
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+
+management:
+  server:
+    port: ${MANAGEMENT_SERVER_PORT:9090}
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+spring:
+  application:
+    name: zongren-service
+  datasource:
+    url: ${ZONGREN_DB_URL:jdbc:postgresql://localhost:5432/zongren?stringtype=unspecified}
+    username: ${ZONGREN_DB_USERNAME:zongren}
+    password: ${ZONGREN_DB_PASSWORD:zongren}
+    driver-class-name: ${ZONGREN_DB_DRIVER:org.postgresql.Driver}
+  flyway:
+    enabled: ${ZONGREN_FLYWAY_ENABLED:true}
+    locations: classpath:db/migration/zongren
+    table: flyway_schema_history_zongren
+    baseline-on-migrate: true
+  autoconfigure:
+    exclude:
+      - org.redisson.spring.starter.RedissonAutoConfigurationV4
+  http:
+    converters:
+      preferred-json-mapper: jackson2
+  jackson2:
+    time-zone: UTC
+    default-property-inclusion: non_null
+    serialization:
+      write-dates-as-timestamps: false
+    deserialization:
+      fail-on-unknown-properties: false
+
+stellar-enclosure:
+  yuheng:
+    openapi:
+      push:
+        enabled: ${YUHENG_OPENAPI_PUSH_ENABLED:false}
+
+egon:
+  cola:
+    component:
+      yuheng:
+        openapi:
+          enabled: ${YUHENG_OPENAPI_PUSH_ENABLED:${YUHENG_OPENAPI_REPORTING_ENABLED:false}}
+          published-groups:
+            - zongren
+          biz-code: ${ZONGREN_RESOURCE_BIZ_CODE:tianshi}
+          application-code: ${ZONGREN_RESOURCE_APP_CODE:zongren-service}
+          application-name: ${ZONGREN_APPLICATION_NAME:Zongren Service}
+          env: ${DEPLOYMENT_ENV:local}
+          namespace: ${DEPLOYMENT_NAMESPACE:ziwei-test}
+          resource-uri: ${ZONGREN_RESOURCE_URI:}
+          artifact-version: ${ZONGREN_ARTIFACT_VERSION:0.1.0}
+          build-id: ${ZONGREN_BUILD_ID:local}
+          reporting:
+            admin-base-url: ${YUHENG_ADMIN_BASE_URL:}
+            access-key: ${YUHENG_REPORT_ACCESS_KEY:}
+            secret-key: ${YUHENG_REPORT_SECRET_KEY:}
+            ca-cert-file: ${YUHENG_REPORT_CA_CERT_FILE:}
+            fail-fast: ${YUHENG_OPENAPI_REPORT_FAIL_FAST:false}
+
+tianquan:
+  auth:
+    enabled: true
+    issuer: ${TIANQUAN_AUTH_ISSUER:https://tianquan.stellar.internal}
+    jwks-uri: ${TIANQUAN_AUTH_JWKS_URI:http://tianquan-service.ziwei-test.svc.cluster.local:18120/oauth2/jwks}
+    token-uri: ${TIANQUAN_AUTH_TOKEN_URI:http://tianquan-service.ziwei-test.svc.cluster.local:18120/oauth2/token}
+    audience: ${TIANQUAN_AUTH_AUDIENCE:}
+    trust-cert-path: ${TIANQUAN_AUTH_TRUST_CERT_PATH:/etc/stellar/trust/ca.crt}
+    client:
+      client-id: ${TIANQUAN_AUTH_CLIENT_ID:}
+      client-secret: ${TIANQUAN_AUTH_CLIENT_SECRET:}
+    redis:
+      enabled: ${TIANQUAN_AUTH_REDIS_ENABLED:false}
+      cluster: ${TIANQUAN_AUTH_REDIS_CLUSTER:true}
+      ssl: ${TIANQUAN_AUTH_REDIS_SSL:true}
+      host: ${TIANQUAN_AUTH_REDIS_HOST:redis-test-leader.data-test.svc.cluster.local}
+      port: ${TIANQUAN_AUTH_REDIS_PORT:6379}
+      username: ${TIANQUAN_AUTH_REDIS_USERNAME:}
+      password: ${TIANQUAN_AUTH_REDIS_PASSWORD:}
+      trust-cert-path: ${TIANQUAN_AUTH_REDIS_TRUST_CERT_PATH:/etc/stellar/trust/ca.crt}
+      key-prefix: ${TIANQUAN_AUTH_REDIS_KEY_PREFIX:tq:auth:sess}
+
+zongren:
+  jwt:
+    private-key-path: ${ZONGREN_JWT_PRIVATE_KEY_PATH:}
+    public-key-path: ${ZONGREN_JWT_PUBLIC_KEY_PATH:}
+    kid: ${ZONGREN_JWT_KID:zongren-rs256-202612}
+    issuer: ${ZONGREN_JWT_ISSUER:https://zongren.stellar.internal}
+    audience: ${ZONGREN_JWT_AUDIENCE:stellar-toc}
+    default-access-ttl-sec: ${ZONGREN_JWT_ACCESS_TTL_SEC:1800}
+    default-refresh-ttl-sec: ${ZONGREN_JWT_REFRESH_TTL_SEC:2592000}
+  otp:
+    dev-echo: ${ZONGREN_OTP_DEV_ECHO:true}
+    ttl-sec: ${ZONGREN_OTP_TTL_SEC:300}
+    cooldown-sec: ${ZONGREN_OTP_COOLDOWN_SEC:0}
+  redis:
+    session-key-prefix: ${ZONGREN_REDIS_SESSION_KEY_PREFIX:stellar:zr:sess}
+    otp-key-prefix: ${ZONGREN_REDIS_OTP_KEY_PREFIX:stellar:zr:otp}
+  bodu:
+    enabled: ${BODU_INTEGRATION_ENABLED:true}
+    internal-base-url: ${BODU_INTERNAL_BASE_URL:http://bodu-service:8080}
+    timeout-ms: ${BODU_INTERNAL_TIMEOUT_MS:1500}
