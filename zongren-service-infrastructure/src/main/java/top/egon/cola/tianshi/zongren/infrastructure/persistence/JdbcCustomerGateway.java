@@ -6,6 +6,8 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Repository;
+import top.egon.cola.platform.tianquan.auth.starter.datascope.TianquanDataScopeContext;
+import top.egon.cola.platform.tianquan.auth.starter.datascope.TianquanDataScopeSqlHelper;
 import top.egon.cola.tianshi.zongren.common.ZongrenPageData;
 import top.egon.cola.tianshi.zongren.domain.gateway.CustomerGateway;
 import top.egon.cola.tianshi.zongren.domain.model.Customer;
@@ -73,6 +75,9 @@ public class JdbcCustomerGateway implements CustomerGateway {
         return list.stream().findFirst();
     }
 
+    private record ScopeOwner(Long orgId, Long deptId, String createUserId) {
+    }
+
     @Override
     public Optional<Customer> findById(long tenantId, long customerId) {
         List<Customer> list = jdbcTemplate.query(
@@ -81,7 +86,16 @@ public class JdbcCustomerGateway implements CustomerGateway {
                 tenantId,
                 customerId
         );
-        return list.stream().findFirst();
+        if (list.isEmpty()) {
+            return Optional.empty();
+        }
+        if (TianquanDataScopeContext.currentQueryScope() != null) {
+            ScopeOwner owner = loadScopeOwner(tenantId, customerId);
+            if (owner != null) {
+                TianquanDataScopeContext.assertReadAllowed(owner.orgId(), owner.deptId(), null, owner.createUserId());
+            }
+        }
+        return Optional.of(list.getFirst());
     }
 
     @Override
@@ -172,6 +186,10 @@ public class JdbcCustomerGateway implements CustomerGateway {
 
     @Override
     public Customer updateStatus(long tenantId, long customerId, String status, Instant now) {
+        ScopeOwner owner = loadScopeOwner(tenantId, customerId);
+        if (owner != null) {
+            TianquanDataScopeContext.assertWriteAllowed(owner.orgId(), owner.deptId(), null, owner.createUserId());
+        }
         jdbcTemplate.update("""
                         UPDATE zr_customer
                         SET status = ?,
@@ -264,6 +282,9 @@ public class JdbcCustomerGateway implements CustomerGateway {
             where.append(" AND register_app_code = ?");
             params.add(filter.appCode().trim().toLowerCase(Locale.ROOT));
         }
+        TianquanDataScopeSqlHelper.appendReadPredicate(
+                where, params, TianquanDataScopeSqlHelper.SqlColumns.standard(null)
+        );
 
         Long total = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM zr_customer" + where,
@@ -311,7 +332,22 @@ public class JdbcCustomerGateway implements CustomerGateway {
     }
 
     private long count(String sql, Object... args) {
-        Long val = jdbcTemplate.queryForObject(sql, Long.class, args);
+        StringBuilder sb = new StringBuilder(sql);
+        List<Object> params = new ArrayList<>(List.of(args));
+        TianquanDataScopeSqlHelper.appendReadPredicate(
+                sb, params, TianquanDataScopeSqlHelper.SqlColumns.standard(null)
+        );
+        Long val = jdbcTemplate.queryForObject(sb.toString(), Long.class, params.toArray());
         return val == null ? 0L : val;
+    }
+
+    private ScopeOwner loadScopeOwner(long tenantId, long customerId) {
+        List<ScopeOwner> rows = jdbcTemplate.query(
+                "SELECT org_id, dept_id, create_user_id FROM zr_customer WHERE tenant_id = ? AND id = ?",
+                (rs, rowNum) -> new ScopeOwner(rs.getLong("org_id"), rs.getLong("dept_id"), rs.getString("create_user_id")),
+                tenantId,
+                customerId
+        );
+        return rows.isEmpty() ? null : rows.getFirst();
     }
 }

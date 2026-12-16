@@ -4,6 +4,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
+import top.egon.cola.platform.tianquan.auth.starter.datascope.TianquanDataScope;
 import top.egon.cola.tianshi.zongren.application.ZongrenAdminApplicationService;
 import top.egon.cola.tianshi.zongren.common.ZongrenApiResponse;
 import top.egon.cola.tianshi.zongren.common.ZongrenBizException;
@@ -20,11 +21,13 @@ public class ZongrenAdminController {
     private final ZongrenAdminApplicationService adminService;
 
     @GetMapping("/overview")
+    @TianquanDataScope(menu = "zongren.page.overview")
     public ZongrenApiResponse<AdminOverviewView> overview(Authentication auth, HttpServletRequest req) {
         return ZongrenAppController.localizedOk(req, "msg.ok", adminService.getOverview(tenantOf(auth)));
     }
 
     @GetMapping("/customers")
+    @TianquanDataScope(menu = "zongren.page.customers")
     public ZongrenApiResponse<ZongrenPageData<CustomerProfileView>> customers(
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) String status,
@@ -40,6 +43,7 @@ public class ZongrenAdminController {
     }
 
     @GetMapping("/customers/{id}")
+    @TianquanDataScope(menu = "zongren.page.customers")
     public ZongrenApiResponse<AdminCustomerDetailView> customerDetail(
             @PathVariable("id") long id,
             Authentication auth,
@@ -49,6 +53,11 @@ public class ZongrenAdminController {
     }
 
     @PatchMapping("/customers/{id}/status")
+    @TianquanDataScope(
+            menu = "zongren.page.customers",
+            action = "zongren:customer:status",
+            mode = TianquanDataScope.Mode.WRITE
+    )
     public ZongrenApiResponse<CustomerProfileView> changeStatus(
             @PathVariable("id") long id,
             @RequestBody UpdateCustomerStatusRequest body,
@@ -60,11 +69,17 @@ public class ZongrenAdminController {
     }
 
     @GetMapping("/client-apps")
+    @TianquanDataScope(menu = "zongren.page.clients")
     public ZongrenApiResponse<List<ClientAppView>> listClientApps(Authentication auth, HttpServletRequest req) {
         return ZongrenAppController.localizedOk(req, "msg.ok", adminService.listClientApps(tenantOf(auth)));
     }
 
     @PostMapping("/client-apps")
+    @TianquanDataScope(
+            menu = "zongren.page.clients",
+            action = "zongren:client:write",
+            mode = TianquanDataScope.Mode.WRITE
+    )
     public ZongrenApiResponse<ClientAppView> createClientApp(
             @RequestBody SaveClientAppRequest body,
             Authentication auth,
@@ -74,6 +89,11 @@ public class ZongrenAdminController {
     }
 
     @PutMapping("/client-apps/{id}")
+    @TianquanDataScope(
+            menu = "zongren.page.clients",
+            action = "zongren:client:write",
+            mode = TianquanDataScope.Mode.WRITE
+    )
     public ZongrenApiResponse<ClientAppView> updateClientApp(
             @PathVariable("id") long id,
             @RequestBody SaveClientAppRequest body,
@@ -84,6 +104,7 @@ public class ZongrenAdminController {
     }
 
     @GetMapping("/sessions")
+    @TianquanDataScope(menu = "zongren.page.sessions")
     public ZongrenApiResponse<List<AdminSessionView>> listSessions(
             @RequestParam(required = false) String email,
             @RequestParam(required = false) String appCode,
@@ -96,6 +117,11 @@ public class ZongrenAdminController {
     }
 
     @PostMapping("/sessions/{sessionId}/revoke")
+    @TianquanDataScope(
+            menu = "zongren.page.sessions",
+            action = "zongren:session:revoke",
+            mode = TianquanDataScope.Mode.WRITE
+    )
     public ZongrenApiResponse<Void> revokeSession(
             @PathVariable("sessionId") String sessionId,
             Authentication auth,

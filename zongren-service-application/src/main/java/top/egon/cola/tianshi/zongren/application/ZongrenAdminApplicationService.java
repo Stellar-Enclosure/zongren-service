@@ -212,8 +212,8 @@ public class ZongrenAdminApplicationService {
                 .orElseThrow(() -> new ZongrenBizException(404, "err.session_not_found"));
 
         Instant now = clock.instant();
-        multiDeviceSessionStore.removeBySessionId(tenantId, session.getCustomerId(), session.getSessionId());
         deviceSessionGateway.revokeBySessionId(session.getSessionId(), "ADMIN_FORCE_REVOKED", now);
+        multiDeviceSessionStore.removeBySessionId(tenantId, session.getCustomerId(), session.getSessionId());
     }
 
     public InternalCustomerSummaryView getInternalCustomerSummary(long tenantId, long customerId) {

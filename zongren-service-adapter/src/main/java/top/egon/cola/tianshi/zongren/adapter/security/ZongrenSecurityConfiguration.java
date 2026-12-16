@@ -6,6 +6,8 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpHeaders;
@@ -24,6 +26,10 @@ import top.egon.cola.platform.tianquan.auth.starter.TianquanAuthProperties;
 import top.egon.cola.platform.tianquan.auth.starter.TianquanJwtVerificationException;
 import top.egon.cola.platform.tianquan.auth.starter.TianquanJwtVerifier;
 import top.egon.cola.platform.tianquan.auth.starter.TianquanVerifiedJwtVO;
+import top.egon.cola.platform.tianquan.auth.starter.datascope.TianquanDataScopeAccessDeniedException;
+import top.egon.cola.platform.tianquan.auth.starter.datascope.TianquanDataScopeContext;
+import top.egon.cola.platform.tianquan.auth.starter.datascope.TianquanDataScopeProvider;
+import top.egon.cola.platform.tianquan.auth.starter.datascope.TianquanMeDataScopeVO;
 import top.egon.cola.tianshi.zongren.application.ZongrenAuthApplicationService;
 import top.egon.cola.tianshi.zongren.common.ZongrenApiResponse;
 import top.egon.cola.tianshi.zongren.common.ZongrenBizException;
@@ -35,6 +41,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
+@Slf4j
 @Configuration(proxyBeanMethods = false)
 @EnableWebSecurity
 public class ZongrenSecurityConfiguration {
@@ -49,10 +56,11 @@ public class ZongrenSecurityConfiguration {
             ZongrenAuthApplicationService zongrenAuthService,
             TianquanJwtVerifier tianquanJwtVerifier,
             TianquanAuthProperties tianquanAuthProperties,
+            ObjectProvider<TianquanDataScopeProvider> dataScopeProvider,
             ObjectMapper objectMapper
     ) throws Exception {
         ZongrenRealmFilter realmFilter = new ZongrenRealmFilter(
-                zongrenAuthService, tianquanJwtVerifier, tianquanAuthProperties, objectMapper
+                zongrenAuthService, tianquanJwtVerifier, tianquanAuthProperties, dataScopeProvider, objectMapper
         );
         http
                 .csrf(AbstractHttpConfigurer::disable)
@@ -77,8 +85,13 @@ public class ZongrenSecurityConfiguration {
                 .exceptionHandling(ex -> ex
                         .authenticationEntryPoint((req, resp, authEx) ->
                                 writeApiError(req, resp, objectMapper, 401, resolveMissingAuthKey(req)))
-                        .accessDeniedHandler((req, resp, deniedEx) ->
-                                writeApiError(req, resp, objectMapper, 401, resolveMissingAuthKey(req)))
+                        .accessDeniedHandler((req, resp, deniedEx) -> {
+                            if (deniedEx instanceof TianquanDataScopeAccessDeniedException) {
+                                writeApiError(req, resp, objectMapper, 403, "err.forbidden");
+                                return;
+                            }
+                            writeApiError(req, resp, objectMapper, 401, resolveMissingAuthKey(req));
+                        })
                 );
         return http.build();
     }
@@ -115,17 +128,20 @@ public class ZongrenSecurityConfiguration {
         private final ZongrenAuthApplicationService zongrenAuthService;
         private final TianquanJwtVerifier tianquanJwtVerifier;
         private final TianquanAuthProperties tianquanAuthProperties;
+        private final ObjectProvider<TianquanDataScopeProvider> dataScopeProvider;
         private final ObjectMapper objectMapper;
 
         ZongrenRealmFilter(
                 ZongrenAuthApplicationService zongrenAuthService,
                 TianquanJwtVerifier tianquanJwtVerifier,
                 TianquanAuthProperties tianquanAuthProperties,
+                ObjectProvider<TianquanDataScopeProvider> dataScopeProvider,
                 ObjectMapper objectMapper
         ) {
             this.zongrenAuthService = zongrenAuthService;
             this.tianquanJwtVerifier = tianquanJwtVerifier;
             this.tianquanAuthProperties = tianquanAuthProperties;
+            this.dataScopeProvider = dataScopeProvider;
             this.objectMapper = objectMapper;
         }
 
@@ -187,7 +203,38 @@ public class ZongrenSecurityConfiguration {
                         actor, token, List.of(new SimpleGrantedAuthority(AUTHORITY_ADMIN_STAFF))
                 );
                 SecurityContextHolder.getContext().setAuthentication(auth);
-                chain.doFilter(req, resp);
+
+                TianquanMeDataScopeVO dataScope = null;
+                if (TianquanDataScopeContext.currentActor() == null
+                        && tianquanAuthProperties.getDataScope().isEnabled()) {
+                    TianquanDataScopeProvider provider = dataScopeProvider.getIfAvailable();
+                    if (provider != null) {
+                        String appCode = tianquanAuthProperties.getDataScope().getAppCode();
+                        try {
+                            dataScope = provider.load(token, appCode).orElse(null);
+                        } catch (RuntimeException ex) {
+                            if (tianquanAuthProperties.getDataScope().isFailClosed()) {
+                                log.warn("Failed to resolve Tianquan DataScope (failClosed=true): {}", ex.getMessage());
+                                SecurityContextHolder.clearContext();
+                                writeApiError(req, resp, objectMapper, 403, "err.forbidden");
+                                return;
+                            }
+                            log.warn("Failed to resolve Tianquan DataScope (failClosed=false): {}", ex.getMessage());
+                        }
+                        if (dataScope == null && tianquanAuthProperties.getDataScope().isFailClosed()) {
+                            SecurityContextHolder.clearContext();
+                            writeApiError(req, resp, objectMapper, 403, "err.forbidden");
+                            return;
+                        }
+                    }
+                }
+                if (dataScope != null) {
+                    try (TianquanDataScopeContext.ScopeToken ignored = TianquanDataScopeContext.openActor(dataScope)) {
+                        chain.doFilter(req, resp);
+                    }
+                } else {
+                    chain.doFilter(req, resp);
+                }
             } catch (TianquanJwtVerificationException ex) {
                 writeApiError(req, resp, objectMapper, 401, "err.staff_auth_required");
             }

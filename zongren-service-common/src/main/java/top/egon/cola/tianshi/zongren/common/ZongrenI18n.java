@@ -40,7 +40,8 @@ public final class ZongrenI18n {
             Map.entry("err.session_not_found", "未找到指定会话"),
             Map.entry("err.staff_auth_required", "运营管理接口仅允许天权企业职员令牌访问"),
             Map.entry("err.internal_auth_required", "内部服务接口仅允许天权服务令牌访问"),
-            Map.entry("err.customer_auth_required", "请先登录宗人客户账号")
+            Map.entry("err.customer_auth_required", "请先登录宗人客户账号"),
+            Map.entry("err.forbidden", "当前账号缺少操作权限或超出数据权限范围")
     );
 
     private static final Map<String, String> EN_US = Map.ofEntries(
@@ -77,7 +78,8 @@ public final class ZongrenI18n {
             Map.entry("err.session_not_found", "Session not found"),
             Map.entry("err.staff_auth_required", "Admin API requires a valid Tianquan workforce staff JWT"),
             Map.entry("err.internal_auth_required", "Internal API requires a valid Tianquan M2M service JWT"),
-            Map.entry("err.customer_auth_required", "Valid Zongren customer authentication is required")
+            Map.entry("err.customer_auth_required", "Valid Zongren customer authentication is required"),
+            Map.entry("err.forbidden", "Access denied by RBAC3 permission or data scope")
     );
 
     private ZongrenI18n() {

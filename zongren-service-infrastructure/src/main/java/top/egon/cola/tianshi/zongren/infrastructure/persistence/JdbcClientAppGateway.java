@@ -6,11 +6,14 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Repository;
+import top.egon.cola.platform.tianquan.auth.starter.datascope.TianquanDataScopeContext;
+import top.egon.cola.platform.tianquan.auth.starter.datascope.TianquanDataScopeSqlHelper;
 import top.egon.cola.tianshi.zongren.domain.gateway.ClientAppGateway;
 import top.egon.cola.tianshi.zongren.domain.model.ClientApp;
 
 import java.sql.PreparedStatement;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -68,6 +71,9 @@ public class JdbcClientAppGateway implements ClientAppGateway {
         return list.stream().findFirst();
     }
 
+    private record ScopeOwner(Long orgId, Long deptId, String createUserId) {
+    }
+
     @Override
     public Optional<ClientApp> findById(long id) {
         List<ClientApp> list = jdbcTemplate.query(
@@ -75,28 +81,44 @@ public class JdbcClientAppGateway implements ClientAppGateway {
                 ROW_MAPPER,
                 id
         );
-        return list.stream().findFirst();
+        if (list.isEmpty()) {
+            return Optional.empty();
+        }
+        if (TianquanDataScopeContext.currentQueryScope() != null) {
+            ScopeOwner owner = loadScopeOwner(id);
+            if (owner != null) {
+                TianquanDataScopeContext.assertReadAllowed(owner.orgId(), owner.deptId(), null, owner.createUserId());
+            }
+        }
+        return Optional.of(list.getFirst());
     }
 
     @Override
     public List<ClientApp> listByTenant(long tenantId) {
-        return jdbcTemplate.query(
-                "SELECT * FROM zr_client_app WHERE tenant_id = ? ORDER BY id ASC",
-                ROW_MAPPER,
-                tenantId
+        StringBuilder sql = new StringBuilder("SELECT * FROM zr_client_app WHERE tenant_id = ?");
+        List<Object> params = new ArrayList<>();
+        params.add(tenantId);
+        TianquanDataScopeSqlHelper.appendReadPredicate(
+                sql, params, TianquanDataScopeSqlHelper.SqlColumns.standard(null)
         );
+        sql.append(" ORDER BY id ASC");
+        return jdbcTemplate.query(sql.toString(), ROW_MAPPER, params.toArray());
     }
 
     @Override
     public ClientApp create(ClientApp app) {
         Instant now = app.getCreatedAt() != null ? app.getCreatedAt() : Instant.now();
+        long orgId = TianquanDataScopeContext.currentOrgId();
+        long deptId = TianquanDataScopeContext.currentDeptId();
+        String createUserId = TianquanDataScopeSqlHelper.currentCreateUserId("");
         KeyHolder keyHolder = new GeneratedKeyHolder();
         String sql = """
                 INSERT INTO zr_client_app (
                     tenant_id, app_code, client_id, app_name_zh, app_name_en,
                     client_type, redirect_uris, allowed_channels, default_max_devices,
-                    access_ttl_sec, refresh_ttl_sec, status, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    access_ttl_sec, refresh_ttl_sec, status, created_at, updated_at,
+                    org_id, dept_id, create_user_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """;
         jdbcTemplate.update(con -> {
             PreparedStatement ps = con.prepareStatement(sql, new String[]{"id"});
@@ -114,6 +136,9 @@ public class JdbcClientAppGateway implements ClientAppGateway {
             ps.setString(12, app.getStatus());
             ps.setObject(13, toUtcOffset(now));
             ps.setObject(14, toUtcOffset(now));
+            ps.setLong(15, orgId);
+            ps.setLong(16, deptId);
+            ps.setString(17, createUserId);
             return ps;
         }, keyHolder);
         Number key = keyHolder.getKey();
@@ -125,6 +150,10 @@ public class JdbcClientAppGateway implements ClientAppGateway {
 
     @Override
     public ClientApp update(ClientApp app) {
+        ScopeOwner owner = loadScopeOwner(app.getId());
+        if (owner != null) {
+            TianquanDataScopeContext.assertWriteAllowed(owner.orgId(), owner.deptId(), null, owner.createUserId());
+        }
         Instant now = app.getUpdatedAt() != null ? app.getUpdatedAt() : Instant.now();
         jdbcTemplate.update("""
                         UPDATE zr_client_app
@@ -161,11 +190,22 @@ public class JdbcClientAppGateway implements ClientAppGateway {
 
     @Override
     public long countActiveByTenant(long tenantId) {
-        Long count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM zr_client_app WHERE tenant_id = ? AND status = 'ACTIVE'",
-                Long.class,
-                tenantId
+        StringBuilder sql = new StringBuilder("SELECT COUNT(*) FROM zr_client_app WHERE tenant_id = ? AND status = 'ACTIVE'");
+        List<Object> params = new ArrayList<>();
+        params.add(tenantId);
+        TianquanDataScopeSqlHelper.appendReadPredicate(
+                sql, params, TianquanDataScopeSqlHelper.SqlColumns.standard(null)
         );
+        Long count = jdbcTemplate.queryForObject(sql.toString(), Long.class, params.toArray());
         return count == null ? 0L : count;
+    }
+
+    private ScopeOwner loadScopeOwner(long id) {
+        List<ScopeOwner> rows = jdbcTemplate.query(
+                "SELECT org_id, dept_id, create_user_id FROM zr_client_app WHERE id = ?",
+                (rs, rowNum) -> new ScopeOwner(rs.getLong("org_id"), rs.getLong("dept_id"), rs.getString("create_user_id")),
+                id
+        );
+        return rows.isEmpty() ? null : rows.getFirst();
     }
 }

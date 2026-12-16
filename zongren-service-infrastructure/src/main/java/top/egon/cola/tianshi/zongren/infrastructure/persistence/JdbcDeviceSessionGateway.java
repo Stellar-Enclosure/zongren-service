@@ -4,6 +4,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
+import top.egon.cola.platform.tianquan.auth.starter.datascope.TianquanDataScopeContext;
+import top.egon.cola.platform.tianquan.auth.starter.datascope.TianquanDataScopeSqlHelper;
 import top.egon.cola.tianshi.zongren.domain.gateway.DeviceSessionGateway;
 import top.egon.cola.tianshi.zongren.domain.model.DeviceSession;
 
@@ -111,6 +113,9 @@ public class JdbcDeviceSessionGateway implements DeviceSessionGateway {
             sql.append(" AND revoked = FALSE AND expires_at > ?");
             params.add(toUtcOffset(now));
         }
+        TianquanDataScopeSqlHelper.appendReadPredicate(
+                sql, params, TianquanDataScopeSqlHelper.SqlColumns.standard(null)
+        );
         sql.append(" ORDER BY last_active_at DESC, id DESC LIMIT 200");
         return jdbcTemplate.query(sql.toString(), ROW_MAPPER, params.toArray());
     }
@@ -125,10 +130,24 @@ public class JdbcDeviceSessionGateway implements DeviceSessionGateway {
         );
     }
 
+    private record ScopeOwner(Long orgId, Long deptId, String createUserId) {
+    }
+
     @Override
     public void revokeBySessionId(String sessionId, String reason, Instant revokedAt) {
         if (sessionId == null || sessionId.isBlank()) {
             return;
+        }
+        if (TianquanDataScopeContext.currentActionScope() != null) {
+            List<ScopeOwner> owners = jdbcTemplate.query(
+                    "SELECT org_id, dept_id, create_user_id FROM zr_device_session WHERE session_id = ?",
+                    (rs, rowNum) -> new ScopeOwner(rs.getLong("org_id"), rs.getLong("dept_id"), rs.getString("create_user_id")),
+                    sessionId
+            );
+            if (!owners.isEmpty()) {
+                ScopeOwner owner = owners.getFirst();
+                TianquanDataScopeContext.assertWriteAllowed(owner.orgId(), owner.deptId(), null, owner.createUserId());
+            }
         }
         jdbcTemplate.update("""
                         UPDATE zr_device_session

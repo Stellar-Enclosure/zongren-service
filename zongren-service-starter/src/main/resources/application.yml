@@ -78,6 +78,11 @@ tianquan:
     token-uri: ${TIANQUAN_AUTH_TOKEN_URI:http://tianquan-service.ziwei-test.svc.cluster.local:18120/oauth2/token}
     audience: ${TIANQUAN_AUTH_AUDIENCE:}
     trust-cert-path: ${TIANQUAN_AUTH_TRUST_CERT_PATH:/etc/stellar/trust/ca.crt}
+    data-scope:
+      enabled: ${TIANQUAN_AUTH_DATA_SCOPE_ENABLED:true}
+      app-code: ${TIANQUAN_AUTH_DATA_SCOPE_APP_CODE:zongren}
+      base-url: ${TIANQUAN_AUTH_DATA_SCOPE_BASE_URL:}
+      fail-closed: ${TIANQUAN_AUTH_DATA_SCOPE_FAIL_CLOSED:true}
     client:
       client-id: ${TIANQUAN_AUTH_CLIENT_ID:}
       client-secret: ${TIANQUAN_AUTH_CLIENT_SECRET:}
