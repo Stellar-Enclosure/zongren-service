@@ -1,0 +1,45 @@
+# Kubernetes runtime profile for zongren-service.
+# Environment-specific endpoints and secrets are supplied via env vars / K8s Secrets.
+server:
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+
+management:
+  server:
+    port: ${MANAGEMENT_SERVER_PORT:9090}
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  datasource:
+    hikari:
+      maximum-pool-size: ${SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE:4}
+      minimum-idle: ${SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE:1}
+
+tianquan:
+  auth:
+    redis:
+      enabled: ${TIANQUAN_AUTH_REDIS_ENABLED:true}
+      key-prefix: ${TIANQUAN_AUTH_REDIS_KEY_PREFIX:stellar:tq:sess}
+
+zongren:
+  jwt:
+    private-key-path: ${ZONGREN_JWT_PRIVATE_KEY_PATH:/etc/stellar/zongren-jwt/private.pem}
+    public-key-path: ${ZONGREN_JWT_PUBLIC_KEY_PATH:/etc/stellar/zongren-jwt/public.pem}
+  otp:
+    dev-echo: ${ZONGREN_OTP_DEV_ECHO:false}
+    cooldown-sec: ${ZONGREN_OTP_COOLDOWN_SEC:60}
+  bodu:
+    enabled: ${BODU_INTEGRATION_ENABLED:true}
+    internal-base-url: ${BODU_INTERNAL_BASE_URL:http://bodu-service.ziwei-test.svc.cluster.local:8080}
+  chuanshe:
+    enabled: ${CHUANSHE_INTEGRATION_ENABLED:true}
+    internal-base-url: ${CHUANSHE_INTERNAL_BASE_URL:http://chuanshe-service.ziwei-test.svc.cluster.local:8080}
