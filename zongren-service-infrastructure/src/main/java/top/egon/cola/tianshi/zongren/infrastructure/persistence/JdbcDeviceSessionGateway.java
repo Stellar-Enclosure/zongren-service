@@ -56,7 +56,7 @@ public class JdbcDeviceSessionGateway implements DeviceSessionGateway {
                 session.getSessionId(),
                 session.getTenantId(),
                 session.getCustomerId(),
-                session.getEmail(),
+                session.getEmail() == null ? "" : session.getEmail(),
                 session.getAppCode(),
                 session.getChannel(),
                 session.getDeviceId(),

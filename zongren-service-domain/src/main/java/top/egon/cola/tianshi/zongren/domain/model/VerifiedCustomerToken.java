@@ -7,6 +7,7 @@ public record VerifiedCustomerToken(
         Long tenantId,
         Long customerId,
         String email,
+        String phoneE164,
         String nickname,
         boolean eduVerified,
         String appCode,

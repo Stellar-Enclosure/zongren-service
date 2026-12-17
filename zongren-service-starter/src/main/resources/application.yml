@@ -117,3 +117,12 @@ zongren:
     enabled: ${BODU_INTEGRATION_ENABLED:true}
     internal-base-url: ${BODU_INTERNAL_BASE_URL:http://bodu-service:8080}
     timeout-ms: ${BODU_INTERNAL_TIMEOUT_MS:1500}
+  chuanshe:
+    enabled: ${CHUANSHE_INTEGRATION_ENABLED:false}
+    internal-base-url: ${CHUANSHE_INTERNAL_BASE_URL:http://chuanshe-service:8080}
+    timeout-ms: ${CHUANSHE_INTERNAL_TIMEOUT_MS:3000}
+  cors:
+    allowed-origin-patterns:
+      - https://*.stellar.k8s.internal.egon.top
+      - http://127.0.0.1:*
+      - http://localhost:*

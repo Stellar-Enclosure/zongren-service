@@ -141,7 +141,8 @@ public class ZongrenJwtService implements CustomerJwtGateway {
                     .claim("sub_type", SUB_TYPE_CUSTOMER)
                     .claim("tid", tid)
                     .claim("cid", customer.getId())
-                    .claim("email", customer.getEmail())
+                    .claim("email", customer.getEmail() == null ? "" : customer.getEmail())
+                    .claim("phone", customer.getPhoneE164() == null ? "" : customer.getPhoneE164())
                     .claim("nickname", customer.getNickname())
                     .claim("edu", customer.isEduVerified())
                     .claim("app", appCode)
@@ -217,6 +218,7 @@ public class ZongrenJwtService implements CustomerJwtGateway {
                     tenantId,
                     customerId,
                     stringClaim(claims, "email"),
+                    stringClaim(claims, "phone"),
                     stringClaim(claims, "nickname"),
                     Boolean.TRUE.equals(claims.getClaim("edu")),
                     stringClaim(claims, "app"),
@@ -275,7 +277,7 @@ public class ZongrenJwtService implements CustomerJwtGateway {
         doc.put("id_token_signing_alg_values_supported", List.of("RS256"));
         doc.put("token_endpoint_auth_methods_supported", List.of("none"));
         doc.put("code_challenge_methods_supported", List.of("S256"));
-        doc.put("scopes_supported", List.of("openid", "profile", "email", "offline_access"));
+        doc.put("scopes_supported", List.of("openid", "profile", "email", "phone", "offline_access"));
         return doc;
     }
 

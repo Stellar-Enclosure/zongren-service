@@ -14,6 +14,8 @@ import java.util.Optional;
 public interface CustomerGateway {
     Optional<Customer> findByEmail(long tenantId, String normalizedEmail);
 
+    Optional<Customer> findByPhone(long tenantId, String phoneE164);
+
     Optional<Customer> findById(long tenantId, long customerId);
 
     List<Customer> findByIds(long tenantId, Collection<Long> customerIds);
@@ -21,6 +23,12 @@ public interface CustomerGateway {
     Customer create(Customer customer);
 
     Customer updateProfile(long tenantId, long customerId, String nickname, String avatarUrl, String locale, String passwordHash, Instant now);
+
+    void updatePasswordHash(long tenantId, long customerId, String passwordHash, Instant now);
+
+    Customer updatePhone(long tenantId, long customerId, String phoneE164, boolean phoneVerified, Instant now);
+
+    Customer updateEmailAndEdu(long tenantId, long customerId, String email, boolean eduVerified, String eduDomain, Instant now);
 
     void updateLoginAndEdu(long tenantId, long customerId, boolean eduVerified, String eduDomain, Instant loginAt);
 

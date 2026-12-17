@@ -431,6 +431,141 @@ class ZongrenServiceIntegrationTest {
         requestOtp("bilingual@nus.edu.sg", "en-US", true);
     }
 
+    @Test
+    void supportsMobileOtpRegistrationPasswordResetBindEmailAndIntrospect() throws Exception {
+        // 1. Send SMS OTP and register mobile-only customer (email is NULL)
+        String smsOtp = requestSmsOtp("13800138001", "REGISTER");
+        MvcResult regRes = mockMvc.perform(post("/api/v1/zongren/app/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of(
+                                "phone", "13800138001",
+                                "otpCode", smsOtp,
+                                "password", "InitialPass#2026",
+                                "appCode", "smart-reader",
+                                "channel", "mobile",
+                                "deviceId", "iphone-01"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.customer.phoneE164").value("+8613800138001"))
+                .andExpect(jsonPath("$.data.customer.phoneVerified").value(true))
+                .andExpect(jsonPath("$.data.customer.registerSource").value("MOBILE_OTP"))
+                .andReturn();
+        String accessToken = mapper.readTree(regRes.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data").path("accessToken").asText();
+
+        // 2. Password login using phone identifier
+        mockMvc.perform(post("/api/v1/zongren/app/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of(
+                                "identifier", "13800138001",
+                                "password", "InitialPass#2026",
+                                "appCode", "smart-reader",
+                                "channel", "web",
+                                "deviceId", "web-01"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.customer.phoneE164").value("+8613800138001"));
+
+        // 3. Internal M2M introspect returns phone claim
+        String serviceJwt = TianquanTestJwtHelper.issueServiceToken("bodu-service", "zongren:read");
+        mockMvc.perform(post("/api/v1/zongren/internal/tokens/introspect")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + serviceJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of("token", accessToken))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.active").value(true))
+                .andExpect(jsonPath("$.data.phone").value("+8613800138001"));
+
+        // 4. Bind academic email to mobile account -> upgrades eduVerified=true
+        String bindEmailOtp = requestOtp("mobile.scholar@tsinghua.edu.cn", "zh-CN", true);
+        mockMvc.perform(post("/api/v1/zongren/app/me/bind-email")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of(
+                                "email", "mobile.scholar@tsinghua.edu.cn",
+                                "otpCode", bindEmailOtp
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.email").value("mobile.scholar@tsinghua.edu.cn"))
+                .andExpect(jsonPath("$.data.eduVerified").value(true))
+                .andExpect(jsonPath("$.data.eduDomain").value("tsinghua.edu.cn"));
+
+        // 5. Reset password via SMS OTP revokes previous sessions and updates password
+        String resetOtp = requestSmsOtp("+8613800138001", "RESET_PASSWORD");
+        mockMvc.perform(post("/api/v1/zongren/app/auth/reset-password")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of(
+                                "channel", "SMS",
+                                "phone", "+8613800138001",
+                                "otpCode", resetOtp,
+                                "newPassword", "ResetPass#2026"
+                        ))))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/v1/zongren/app/me")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/v1/zongren/app/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of(
+                                "identifier", "mobile.scholar@tsinghua.edu.cn",
+                                "password", "ResetPass#2026",
+                                "appCode", "smart-reader",
+                                "channel", "web",
+                                "deviceId", "web-02"
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.customer.phoneE164").value("+8613800138001"));
+    }
+
+    @Test
+    void supportsBrowserOAuth2AuthorizeRedirectClientMetaAndIntranetCors() throws Exception {
+        mockMvc.perform(get("/api/v1/zongren/app/auth/client-meta")
+                        .param("clientId", "smart-reader-desktop"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.clientId").value("smart-reader-desktop"))
+                .andExpect(jsonPath("$.data.appCode").value("smart-reader"));
+
+        mockMvc.perform(get("/oauth2/authorize")
+                        .param("client_id", "smart-reader-desktop")
+                        .param("redirect_uri", "http://127.0.0.1:41234/cb")
+                        .param("response_type", "code")
+                        .param("code_challenge", "pkce-challenge-demo")
+                        .param("code_challenge_method", "S256")
+                        .param("state", "st99"))
+                .andExpect(status().isFound())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string(HttpHeaders.LOCATION, org.hamcrest.Matchers.allOf(
+                                org.hamcrest.Matchers.startsWith("/zongren/auth/authorize?client_id=smart-reader-desktop"),
+                                org.hamcrest.Matchers.containsString("state=st99")
+                        )));
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options("/api/v1/zongren/app/auth/send-otp")
+                        .header(HttpHeaders.ORIGIN, "https://control.stellar.k8s.internal.egon.top")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST"))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "https://control.stellar.k8s.internal.egon.top"));
+    }
+
+    private String requestSmsOtp(String phone, String purpose) throws Exception {
+        MvcResult otpRes = mockMvc.perform(post("/api/v1/zongren/app/auth/send-otp")
+                        .header(HttpHeaders.ACCEPT_LANGUAGE, "zh-CN")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of(
+                                "channel", "SMS",
+                                "phone", phone,
+                                "purpose", purpose
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.channel").value("SMS"))
+                .andExpect(jsonPath("$.data.deliveryStatus").value("LOCAL_DEV"))
+                .andReturn();
+        return mapper.readTree(otpRes.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data").path("debugOtpCode").asText();
+    }
+
     private String requestOtp(String email, String acceptLang, boolean expectEdu) throws Exception {
         String expectedMsg = acceptLang.startsWith("en")
                 ? "Verification code sent to your email"

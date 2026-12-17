@@ -7,6 +7,8 @@ public record CustomerProfileView(
         Long tenantId,
         String customerNo,
         String email,
+        String phoneE164,
+        boolean phoneVerified,
         String nickname,
         String avatarUrl,
         String locale,

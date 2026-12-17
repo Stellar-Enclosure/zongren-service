@@ -44,6 +44,8 @@ public class JdbcCustomerGateway implements CustomerGateway {
             .tenantId(rs.getLong("tenant_id"))
             .customerNo(rs.getString("customer_no"))
             .email(rs.getString("email"))
+            .phoneE164(rs.getString("phone_e164"))
+            .phoneVerified(rs.getBoolean("phone_verified"))
             .passwordHash(rs.getString("password_hash"))
             .nickname(rs.getString("nickname"))
             .avatarUrl(rs.getString("avatar_url"))
@@ -81,6 +83,20 @@ public class JdbcCustomerGateway implements CustomerGateway {
                 CUSTOMER_MAPPER,
                 tenantId,
                 normalizedEmail.trim().toLowerCase(Locale.ROOT)
+        );
+        return list.stream().findFirst();
+    }
+
+    @Override
+    public Optional<Customer> findByPhone(long tenantId, String phoneE164) {
+        if (phoneE164 == null || phoneE164.isBlank()) {
+            return Optional.empty();
+        }
+        List<Customer> list = jdbcTemplate.query(
+                "SELECT * FROM zr_customer WHERE tenant_id = ? AND phone_e164 = ?",
+                CUSTOMER_MAPPER,
+                tenantId,
+                phoneE164.trim()
         );
         return list.stream().findFirst();
     }
@@ -138,28 +154,30 @@ public class JdbcCustomerGateway implements CustomerGateway {
         KeyHolder keyHolder = new GeneratedKeyHolder();
         String sql = """
                 INSERT INTO zr_customer (
-                    tenant_id, customer_no, email, password_hash, nickname, avatar_url,
+                    tenant_id, customer_no, email, phone_e164, phone_verified, password_hash, nickname, avatar_url,
                     locale, edu_verified, edu_domain, register_app_code, register_source,
                     status, last_login_at, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """;
         jdbcTemplate.update(con -> {
             PreparedStatement ps = con.prepareStatement(sql, new String[]{"id"});
             ps.setLong(1, customer.getTenantId());
             ps.setString(2, customer.getCustomerNo());
-            ps.setString(3, customer.getEmail());
-            ps.setString(4, customer.getPasswordHash() == null ? "" : customer.getPasswordHash());
-            ps.setString(5, customer.getNickname());
-            ps.setString(6, customer.getAvatarUrl() == null ? "" : customer.getAvatarUrl());
-            ps.setString(7, customer.getLocale() == null ? "zh-CN" : customer.getLocale());
-            ps.setBoolean(8, customer.isEduVerified());
-            ps.setString(9, customer.getEduDomain() == null ? "" : customer.getEduDomain());
-            ps.setString(10, customer.getRegisterAppCode() == null ? "smart-reader" : customer.getRegisterAppCode());
-            ps.setString(11, customer.getRegisterSource() == null ? "EMAIL_OTP" : customer.getRegisterSource());
-            ps.setString(12, customer.getStatus() == null ? "ACTIVE" : customer.getStatus());
-            ps.setObject(13, toUtcOffset(customer.getLastLoginAt()));
-            ps.setObject(14, toUtcOffset(now));
-            ps.setObject(15, toUtcOffset(now));
+            ps.setString(3, blankToNull(customer.getEmail()));
+            ps.setString(4, blankToNull(customer.getPhoneE164()));
+            ps.setBoolean(5, customer.isPhoneVerified());
+            ps.setString(6, customer.getPasswordHash() == null ? "" : customer.getPasswordHash());
+            ps.setString(7, customer.getNickname());
+            ps.setString(8, customer.getAvatarUrl() == null ? "" : customer.getAvatarUrl());
+            ps.setString(9, customer.getLocale() == null ? "zh-CN" : customer.getLocale());
+            ps.setBoolean(10, customer.isEduVerified());
+            ps.setString(11, customer.getEduDomain() == null ? "" : customer.getEduDomain());
+            ps.setString(12, customer.getRegisterAppCode() == null ? "smart-reader" : customer.getRegisterAppCode());
+            ps.setString(13, customer.getRegisterSource() == null ? "EMAIL_OTP" : customer.getRegisterSource());
+            ps.setString(14, customer.getStatus() == null ? "ACTIVE" : customer.getStatus());
+            ps.setObject(15, toUtcOffset(customer.getLastLoginAt()));
+            ps.setObject(16, toUtcOffset(now));
+            ps.setObject(17, toUtcOffset(now));
             return ps;
         }, keyHolder);
         Number key = keyHolder.getKey();
@@ -192,6 +210,66 @@ public class JdbcCustomerGateway implements CustomerGateway {
                 avatarUrl == null ? "" : avatarUrl,
                 locale == null ? "zh-CN" : locale,
                 passwordHash == null ? "" : passwordHash,
+                toUtcOffset(now),
+                tenantId,
+                customerId
+        );
+        return findById(tenantId, customerId).orElseThrow();
+    }
+
+    @Override
+    public void updatePasswordHash(long tenantId, long customerId, String passwordHash, Instant now) {
+        jdbcTemplate.update("""
+                        UPDATE zr_customer
+                        SET password_hash = ?,
+                            updated_at = ?
+                        WHERE tenant_id = ? AND id = ?
+                        """,
+                passwordHash == null ? "" : passwordHash,
+                toUtcOffset(now),
+                tenantId,
+                customerId
+        );
+    }
+
+    @Override
+    public Customer updatePhone(long tenantId, long customerId, String phoneE164, boolean phoneVerified, Instant now) {
+        jdbcTemplate.update("""
+                        UPDATE zr_customer
+                        SET phone_e164 = ?,
+                            phone_verified = ?,
+                            updated_at = ?
+                        WHERE tenant_id = ? AND id = ?
+                        """,
+                blankToNull(phoneE164),
+                phoneVerified,
+                toUtcOffset(now),
+                tenantId,
+                customerId
+        );
+        return findById(tenantId, customerId).orElseThrow();
+    }
+
+    @Override
+    public Customer updateEmailAndEdu(
+            long tenantId,
+            long customerId,
+            String email,
+            boolean eduVerified,
+            String eduDomain,
+            Instant now
+    ) {
+        jdbcTemplate.update("""
+                        UPDATE zr_customer
+                        SET email = ?,
+                            edu_verified = ?,
+                            edu_domain = ?,
+                            updated_at = ?
+                        WHERE tenant_id = ? AND id = ?
+                        """,
+                blankToNull(email),
+                eduVerified,
+                eduDomain == null ? "" : eduDomain,
                 toUtcOffset(now),
                 tenantId,
                 customerId
@@ -299,7 +377,8 @@ public class JdbcCustomerGateway implements CustomerGateway {
 
         if (filter.keyword() != null && !filter.keyword().isBlank()) {
             String pattern = "%" + filter.keyword().trim().toLowerCase(Locale.ROOT) + "%";
-            where.append(" AND (LOWER(email) LIKE ? OR LOWER(nickname) LIKE ? OR LOWER(customer_no) LIKE ?)");
+            where.append(" AND (COALESCE(LOWER(email), '') LIKE ? OR COALESCE(LOWER(phone_e164), '') LIKE ? OR LOWER(nickname) LIKE ? OR LOWER(customer_no) LIKE ?)");
+            params.add(pattern);
             params.add(pattern);
             params.add(pattern);
             params.add(pattern);
@@ -565,5 +644,9 @@ public class JdbcCustomerGateway implements CustomerGateway {
                 customerId
         );
         return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    private static String blankToNull(String value) {
+        return (value == null || value.isBlank()) ? null : value.trim();
     }
 }

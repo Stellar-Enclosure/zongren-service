@@ -11,12 +11,15 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import top.egon.cola.tianshi.zongren.application.ZongrenAuthApplicationService;
 import top.egon.cola.tianshi.zongren.application.ZongrenCustomerApplicationService;
 import top.egon.cola.tianshi.zongren.common.ZongrenApiResponse;
 import top.egon.cola.tianshi.zongren.common.ZongrenBizException;
 import top.egon.cola.tianshi.zongren.common.ZongrenI18n;
+import top.egon.cola.tianshi.zongren.facade.dto.BindEmailRequest;
+import top.egon.cola.tianshi.zongren.facade.dto.BindPhoneRequest;
 import top.egon.cola.tianshi.zongren.facade.dto.CustomerAuthTokenResponse;
 import top.egon.cola.tianshi.zongren.facade.dto.CustomerDeviceView;
 import top.egon.cola.tianshi.zongren.facade.dto.CustomerLoginOtpRequest;
@@ -25,6 +28,8 @@ import top.egon.cola.tianshi.zongren.facade.dto.CustomerPrincipal;
 import top.egon.cola.tianshi.zongren.facade.dto.CustomerProfileView;
 import top.egon.cola.tianshi.zongren.facade.dto.CustomerRegisterRequest;
 import top.egon.cola.tianshi.zongren.facade.dto.LogoutRequest;
+import top.egon.cola.tianshi.zongren.facade.dto.PublicClientMetaView;
+import top.egon.cola.tianshi.zongren.facade.dto.ResetPasswordRequest;
 import top.egon.cola.tianshi.zongren.facade.dto.SendOtpRequest;
 import top.egon.cola.tianshi.zongren.facade.dto.SendOtpResponse;
 import top.egon.cola.tianshi.zongren.facade.dto.TokenRefreshRequest;
@@ -46,7 +51,27 @@ public class ZongrenAppController {
             HttpServletRequest servletRequest
     ) {
         SendOtpResponse data = authService.sendOtp(request);
-        return localizedOk(servletRequest, "msg.otp_sent", data);
+        String msgKey = "SMS".equalsIgnoreCase(data.channel()) ? "msg.otp_sent_sms" : "msg.otp_sent";
+        return localizedOk(servletRequest, msgKey, data);
+    }
+
+    @PostMapping("/auth/reset-password")
+    public ZongrenApiResponse<Void> resetPassword(
+            @RequestBody ResetPasswordRequest request,
+            HttpServletRequest servletRequest
+    ) {
+        authService.resetPassword(request);
+        return localizedOk(servletRequest, "msg.password_reset", null);
+    }
+
+    @GetMapping("/auth/client-meta")
+    public ZongrenApiResponse<PublicClientMetaView> getClientMeta(
+            @RequestParam(value = "clientId", required = false) String clientId,
+            @RequestParam(value = "client_id", required = false) String snakeClientId,
+            HttpServletRequest servletRequest
+    ) {
+        String effectiveClientId = (clientId != null && !clientId.isBlank()) ? clientId : snakeClientId;
+        return localizedOk(servletRequest, "msg.ok", authService.getPublicClientMeta(effectiveClientId));
     }
 
     @PostMapping("/auth/register")
@@ -127,6 +152,26 @@ public class ZongrenAppController {
     ) {
         CustomerPrincipal principal = requireCustomer(authentication);
         return localizedOk(servletRequest, "msg.profile_updated", customerService.updateMyProfile(principal, request));
+    }
+
+    @PostMapping("/me/bind-phone")
+    public ZongrenApiResponse<CustomerProfileView> bindPhone(
+            @RequestBody BindPhoneRequest request,
+            Authentication authentication,
+            HttpServletRequest servletRequest
+    ) {
+        CustomerPrincipal principal = requireCustomer(authentication);
+        return localizedOk(servletRequest, "msg.phone_bound", customerService.bindPhone(principal, request));
+    }
+
+    @PostMapping("/me/bind-email")
+    public ZongrenApiResponse<CustomerProfileView> bindEmail(
+            @RequestBody BindEmailRequest request,
+            Authentication authentication,
+            HttpServletRequest servletRequest
+    ) {
+        CustomerPrincipal principal = requireCustomer(authentication);
+        return localizedOk(servletRequest, "msg.email_bound", customerService.bindEmail(principal, request));
     }
 
     @GetMapping("/me/devices")

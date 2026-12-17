@@ -7,6 +7,8 @@ public record InternalCustomerSummaryView(
         Long tenantId,
         String customerNo,
         String email,
+        String phoneE164,
+        boolean phoneVerified,
         String nickname,
         boolean eduVerified,
         String eduDomain,

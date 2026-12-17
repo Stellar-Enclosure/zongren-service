@@ -12,6 +12,7 @@ import top.egon.cola.tianshi.zongren.domain.gateway.CustomerJwtGateway;
 import top.egon.cola.tianshi.zongren.domain.gateway.DeviceSessionGateway;
 import top.egon.cola.tianshi.zongren.domain.gateway.MultiDeviceSessionStore;
 import top.egon.cola.tianshi.zongren.domain.gateway.OAuthCodeGateway;
+import top.egon.cola.tianshi.zongren.domain.gateway.OtpDeliveryGateway;
 import top.egon.cola.tianshi.zongren.domain.gateway.OtpStore;
 import top.egon.cola.tianshi.zongren.domain.gateway.PasswordHashGateway;
 import top.egon.cola.tianshi.zongren.domain.model.ActiveDeviceSlot;
@@ -25,6 +26,7 @@ import top.egon.cola.tianshi.zongren.domain.model.OtpChallenge;
 import top.egon.cola.tianshi.zongren.domain.model.VerifiedCustomerToken;
 import top.egon.cola.tianshi.zongren.domain.policy.AcademicEmailClassifier;
 import top.egon.cola.tianshi.zongren.domain.policy.ChannelAndDevicePolicy;
+import top.egon.cola.tianshi.zongren.domain.policy.PhoneNumberPolicy;
 import top.egon.cola.tianshi.zongren.domain.policy.PkcePolicy;
 import top.egon.cola.tianshi.zongren.facade.dto.CustomerAuthTokenResponse;
 import top.egon.cola.tianshi.zongren.facade.dto.CustomerLoginOtpRequest;
@@ -36,10 +38,14 @@ import top.egon.cola.tianshi.zongren.facade.dto.OAuth2AuthorizeRequest;
 import top.egon.cola.tianshi.zongren.facade.dto.OAuth2AuthorizeResponse;
 import top.egon.cola.tianshi.zongren.facade.dto.OAuth2TokenRequest;
 import top.egon.cola.tianshi.zongren.facade.dto.OAuth2TokenResponse;
+import top.egon.cola.tianshi.zongren.facade.dto.PublicClientMetaView;
+import top.egon.cola.tianshi.zongren.facade.dto.ResetPasswordRequest;
 import top.egon.cola.tianshi.zongren.facade.dto.SendOtpRequest;
 import top.egon.cola.tianshi.zongren.facade.dto.SendOtpResponse;
 import top.egon.cola.tianshi.zongren.facade.dto.TokenRefreshRequest;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
@@ -69,26 +75,54 @@ public class ZongrenAuthApplicationService {
     private final OAuthCodeGateway oauthCodeGateway;
     private final MultiDeviceSessionStore multiDeviceSessionStore;
     private final OtpStore otpStore;
+    private final OtpDeliveryGateway otpDeliveryGateway;
     private final CustomerJwtGateway customerJwtGateway;
     private final PasswordHashGateway passwordHashGateway;
     private final BoduEntitlementGateway boduEntitlementGateway;
     private final Clock clock;
 
+    static String otpStoreKey(String channel, String destination) {
+        if ("SMS".equalsIgnoreCase(channel)) {
+            return "sms:" + destination;
+        }
+        return destination;
+    }
+
     public SendOtpResponse sendOtp(SendOtpRequest request) {
         if (request == null) {
             throw new ZongrenBizException(400, "err.bad_request");
         }
-        var classification = AcademicEmailClassifier.classify(request.email());
+        String channel = resolveOtpChannel(request.channel(), request.email(), request.phone());
         long tenantId = resolveTenantId(request.tenantId());
         String purpose = (request.purpose() == null || request.purpose().isBlank())
                 ? "LOGIN_OR_REGISTER"
                 : request.purpose().trim().toUpperCase(Locale.ROOT);
+        String appCode = ChannelAndDevicePolicy.normalizeAppCode(request.appCode());
+        String locale = (request.locale() == null || request.locale().isBlank()) ? "zh-CN" : request.locale().trim();
 
+        final String destination;
+        final String emailField;
+        final boolean isEduEmail;
+        final String eduDomain;
+        if ("SMS".equals(channel)) {
+            destination = PhoneNumberPolicy.normalizeE164(request.phone(), "CN");
+            emailField = null;
+            isEduEmail = false;
+            eduDomain = "";
+        } else {
+            var classification = AcademicEmailClassifier.classify(request.email());
+            destination = classification.normalizedEmail();
+            emailField = destination;
+            isEduEmail = classification.academic();
+            eduDomain = classification.academic() ? classification.domain() : "";
+        }
+
+        String storeKey = otpStoreKey(channel, destination);
         Instant now = clock.instant();
         long nowSec = now.getEpochSecond();
         int cooldown = otpStore.getCooldownSeconds();
         if (cooldown > 0) {
-            Optional<OtpChallenge> existing = otpStore.findActive(tenantId, classification.normalizedEmail(), nowSec);
+            Optional<OtpChallenge> existing = otpStore.findActive(tenantId, storeKey, nowSec);
             if (existing.isPresent() && (nowSec - existing.get().createdAtEpochSec()) < cooldown) {
                 throw new ZongrenBizException(429, "err.otp_cooldown");
             }
@@ -98,23 +132,31 @@ public class ZongrenAuthApplicationService {
         int ttlSec = otpStore.getOtpTtlSeconds();
         OtpChallenge challenge = new OtpChallenge(
                 code,
-                classification.normalizedEmail(),
+                destination,
                 purpose,
                 nowSec,
                 nowSec + ttlSec
         );
-        otpStore.save(tenantId, classification.normalizedEmail(), challenge, ttlSec);
+        otpStore.save(tenantId, storeKey, challenge, ttlSec);
 
-        log.info("Zongren email OTP issued for tenantId={} purpose={} academicDomain={}",
-                tenantId, purpose, classification.academic() ? classification.domain() : "none");
+        OtpDeliveryGateway.OtpDeliveryReceipt receipt = otpDeliveryGateway.deliverOtp(
+                tenantId, channel, destination, code, purpose, locale, appCode, ttlSec
+        );
+
+        log.info("Zongren {} OTP issued for tenantId={} purpose={} deliveryStatus={} sandboxed={}",
+                channel, tenantId, purpose, receipt.deliveryStatus(), receipt.sandboxed());
 
         return new SendOtpResponse(
-                classification.normalizedEmail(),
+                channel,
+                destination,
+                emailField,
                 purpose,
                 ttlSec,
                 cooldown,
-                classification.academic(),
-                classification.academic() ? classification.domain() : "",
+                isEduEmail,
+                eduDomain,
+                receipt.deliveryStatus(),
+                receipt.sandboxed(),
                 otpStore.isDevEchoEnabled() ? code : null
         );
     }
@@ -123,17 +165,8 @@ public class ZongrenAuthApplicationService {
         if (request == null) {
             throw new ZongrenBizException(400, "err.bad_request");
         }
-        var classification = AcademicEmailClassifier.classify(request.email());
         long tenantId = resolveTenantId(request.tenantId());
         Instant now = clock.instant();
-
-        if (!otpStore.verifyAndConsume(tenantId, classification.normalizedEmail(), request.otpCode(), now.getEpochSecond())) {
-            throw new ZongrenBizException(400, "err.otp_invalid");
-        }
-        if (customerGateway.findByEmail(tenantId, classification.normalizedEmail()).isPresent()) {
-            throw new ZongrenBizException(409, "err.email_already_registered");
-        }
-
         String passwordHash = "";
         if (request.password() != null && !request.password().isBlank()) {
             if (request.password().trim().length() < 8) {
@@ -141,19 +174,47 @@ public class ZongrenAuthApplicationService {
             }
             passwordHash = passwordHashGateway.hash(request.password().trim());
         }
-
         String appCode = ChannelAndDevicePolicy.normalizeAppCode(request.appCode());
         String locale = (request.locale() == null || request.locale().isBlank()) ? "zh-CN" : request.locale().trim();
-        Customer created = createNewCustomerWithIdentities(
-                tenantId,
-                classification,
-                passwordHash,
-                AcademicEmailClassifier.defaultNickname(classification.normalizedEmail(), request.nickname()),
-                locale,
-                appCode,
-                "EMAIL_OTP",
-                now
-        );
+
+        boolean mobileMode = isBlank(request.email()) && !isBlank(request.phone());
+        Customer created;
+        if (mobileMode) {
+            String phoneE164 = PhoneNumberPolicy.normalizeE164(request.phone(), "CN");
+            if (!otpStore.verifyAndConsume(tenantId, otpStoreKey("SMS", phoneE164), request.otpCode(), now.getEpochSecond())) {
+                throw new ZongrenBizException(400, "err.otp_invalid");
+            }
+            if (customerGateway.findByPhone(tenantId, phoneE164).isPresent()) {
+                throw new ZongrenBizException(409, "err.phone_already_registered");
+            }
+            created = createNewMobileCustomer(
+                    tenantId,
+                    phoneE164,
+                    passwordHash,
+                    PhoneNumberPolicy.defaultNickname(phoneE164, request.nickname()),
+                    locale,
+                    appCode,
+                    now
+            );
+        } else {
+            var classification = AcademicEmailClassifier.classify(request.email());
+            if (!otpStore.verifyAndConsume(tenantId, otpStoreKey("EMAIL", classification.normalizedEmail()), request.otpCode(), now.getEpochSecond())) {
+                throw new ZongrenBizException(400, "err.otp_invalid");
+            }
+            if (customerGateway.findByEmail(tenantId, classification.normalizedEmail()).isPresent()) {
+                throw new ZongrenBizException(409, "err.email_already_registered");
+            }
+            created = createNewCustomerWithIdentities(
+                    tenantId,
+                    classification,
+                    passwordHash,
+                    AcademicEmailClassifier.defaultNickname(classification.normalizedEmail(), request.nickname()),
+                    locale,
+                    appCode,
+                    "EMAIL_OTP",
+                    now
+            );
+        }
 
         boduEntitlementGateway.bootstrapNewCustomer(tenantId, created.getId(), appCode, created.isEduVerified());
 
@@ -173,41 +234,69 @@ public class ZongrenAuthApplicationService {
         if (request == null) {
             throw new ZongrenBizException(400, "err.bad_request");
         }
-        var classification = AcademicEmailClassifier.classify(request.email());
         long tenantId = resolveTenantId(request.tenantId());
         Instant now = clock.instant();
-
-        if (!otpStore.verifyAndConsume(tenantId, classification.normalizedEmail(), request.otpCode(), now.getEpochSecond())) {
-            throw new ZongrenBizException(400, "err.otp_invalid");
-        }
-
         String appCode = ChannelAndDevicePolicy.normalizeAppCode(request.appCode());
-        Optional<Customer> existingOpt = customerGateway.findByEmail(tenantId, classification.normalizedEmail());
+        boolean mobileMode = isBlank(request.email()) && !isBlank(request.phone());
+
         Customer customer;
-        if (existingOpt.isEmpty()) {
-            customer = createNewCustomerWithIdentities(
-                    tenantId,
-                    classification,
-                    "",
-                    AcademicEmailClassifier.defaultNickname(classification.normalizedEmail(), request.nickname()),
-                    "zh-CN",
-                    appCode,
-                    "EMAIL_OTP",
-                    now
-            );
-            boduEntitlementGateway.bootstrapNewCustomer(tenantId, customer.getId(), appCode, customer.isEduVerified());
-        } else {
-            customer = existingOpt.get();
-            if (!customer.isActive()) {
-                throw new ZongrenBizException(403, "err.customer_suspended");
+        if (mobileMode) {
+            String phoneE164 = PhoneNumberPolicy.normalizeE164(request.phone(), "CN");
+            if (!otpStore.verifyAndConsume(tenantId, otpStoreKey("SMS", phoneE164), request.otpCode(), now.getEpochSecond())) {
+                throw new ZongrenBizException(400, "err.otp_invalid");
             }
-            boolean eduVerified = customer.isEduVerified() || classification.academic();
-            String eduDomain = classification.academic() ? classification.domain() : customer.getEduDomain();
-            customerGateway.updateLoginAndEdu(tenantId, customer.getId(), eduVerified, eduDomain, now);
-            recordVerifiedEmailIdentities(tenantId, customer.getId(), classification, now);
-            customer.setEduVerified(eduVerified);
-            customer.setEduDomain(eduDomain);
-            customer.setLastLoginAt(now);
+            Optional<Customer> existingOpt = customerGateway.findByPhone(tenantId, phoneE164);
+            if (existingOpt.isEmpty()) {
+                customer = createNewMobileCustomer(
+                        tenantId,
+                        phoneE164,
+                        "",
+                        PhoneNumberPolicy.defaultNickname(phoneE164, request.nickname()),
+                        "zh-CN",
+                        appCode,
+                        now
+                );
+                boduEntitlementGateway.bootstrapNewCustomer(tenantId, customer.getId(), appCode, false);
+            } else {
+                customer = existingOpt.get();
+                if (!customer.isActive()) {
+                    throw new ZongrenBizException(403, "err.customer_suspended");
+                }
+                customerGateway.updateLoginAndEdu(tenantId, customer.getId(), customer.isEduVerified(), customer.getEduDomain(), now);
+                recordVerifiedMobileIdentity(tenantId, customer.getId(), phoneE164, now);
+                customer.setLastLoginAt(now);
+            }
+        } else {
+            var classification = AcademicEmailClassifier.classify(request.email());
+            if (!otpStore.verifyAndConsume(tenantId, otpStoreKey("EMAIL", classification.normalizedEmail()), request.otpCode(), now.getEpochSecond())) {
+                throw new ZongrenBizException(400, "err.otp_invalid");
+            }
+            Optional<Customer> existingOpt = customerGateway.findByEmail(tenantId, classification.normalizedEmail());
+            if (existingOpt.isEmpty()) {
+                customer = createNewCustomerWithIdentities(
+                        tenantId,
+                        classification,
+                        "",
+                        AcademicEmailClassifier.defaultNickname(classification.normalizedEmail(), request.nickname()),
+                        "zh-CN",
+                        appCode,
+                        "EMAIL_OTP",
+                        now
+                );
+                boduEntitlementGateway.bootstrapNewCustomer(tenantId, customer.getId(), appCode, customer.isEduVerified());
+            } else {
+                customer = existingOpt.get();
+                if (!customer.isActive()) {
+                    throw new ZongrenBizException(403, "err.customer_suspended");
+                }
+                boolean eduVerified = customer.isEduVerified() || classification.academic();
+                String eduDomain = classification.academic() ? classification.domain() : customer.getEduDomain();
+                customerGateway.updateLoginAndEdu(tenantId, customer.getId(), eduVerified, eduDomain, now);
+                recordVerifiedEmailIdentities(tenantId, customer.getId(), classification, now);
+                customer.setEduVerified(eduVerified);
+                customer.setEduDomain(eduDomain);
+                customer.setLastLoginAt(now);
+            }
         }
 
         return issueDeviceSessionAndTokens(
@@ -226,11 +315,23 @@ public class ZongrenAuthApplicationService {
         if (request == null || request.password() == null || request.password().isBlank()) {
             throw new ZongrenBizException(401, "err.invalid_credentials");
         }
-        var classification = AcademicEmailClassifier.classify(request.email());
+        String rawIdentifier = firstNonBlank(request.identifier(), request.email(), request.phone());
+        if (isBlank(rawIdentifier)) {
+            throw new ZongrenBizException(401, "err.invalid_credentials");
+        }
         long tenantId = resolveTenantId(request.tenantId());
         Instant now = clock.instant();
 
-        Customer customer = customerGateway.findByEmail(tenantId, classification.normalizedEmail())
+        Optional<Customer> customerOpt;
+        if (rawIdentifier.contains("@")) {
+            var classification = AcademicEmailClassifier.classify(rawIdentifier);
+            customerOpt = customerGateway.findByEmail(tenantId, classification.normalizedEmail());
+        } else {
+            String phoneE164 = PhoneNumberPolicy.normalizeE164(rawIdentifier, "CN");
+            customerOpt = customerGateway.findByPhone(tenantId, phoneE164);
+        }
+
+        Customer customer = customerOpt
                 .orElseThrow(() -> new ZongrenBizException(401, "err.invalid_credentials"));
         if (!customer.isActive()) {
             throw new ZongrenBizException(403, "err.customer_suspended");
@@ -256,6 +357,112 @@ public class ZongrenAuthApplicationService {
                 ipAddress,
                 now
         );
+    }
+
+    public void resetPassword(ResetPasswordRequest request) {
+        if (request == null || isBlank(request.newPassword()) || request.newPassword().trim().length() < 8) {
+            throw new ZongrenBizException(400, "err.password_too_short");
+        }
+        long tenantId = resolveTenantId(request.tenantId());
+        String channel = resolveOtpChannel(request.channel(), request.email(), request.phone());
+        Instant now = clock.instant();
+
+        Customer customer;
+        if ("SMS".equals(channel)) {
+            String phoneE164 = PhoneNumberPolicy.normalizeE164(request.phone(), "CN");
+            if (!otpStore.verifyAndConsume(tenantId, otpStoreKey("SMS", phoneE164), request.otpCode(), now.getEpochSecond())) {
+                throw new ZongrenBizException(400, "err.otp_invalid");
+            }
+            customer = customerGateway.findByPhone(tenantId, phoneE164)
+                    .orElseThrow(() -> new ZongrenBizException(404, "err.customer_not_found"));
+        } else {
+            var classification = AcademicEmailClassifier.classify(request.email());
+            if (!otpStore.verifyAndConsume(tenantId, otpStoreKey("EMAIL", classification.normalizedEmail()), request.otpCode(), now.getEpochSecond())) {
+                throw new ZongrenBizException(400, "err.otp_invalid");
+            }
+            customer = customerGateway.findByEmail(tenantId, classification.normalizedEmail())
+                    .orElseThrow(() -> new ZongrenBizException(404, "err.customer_not_found"));
+        }
+        if (!customer.isActive()) {
+            throw new ZongrenBizException(403, "err.customer_suspended");
+        }
+        customerGateway.updatePasswordHash(tenantId, customer.getId(), passwordHashGateway.hash(request.newPassword().trim()), now);
+        if (request.revokeOtherSessions() == null || Boolean.TRUE.equals(request.revokeOtherSessions())) {
+            multiDeviceSessionStore.removeAllSlots(tenantId, customer.getId());
+            deviceSessionGateway.revokeAllByCustomer(tenantId, customer.getId(), "PASSWORD_RESET", now);
+        }
+    }
+
+    public PublicClientMetaView getPublicClientMeta(String clientId) {
+        if (isBlank(clientId)) {
+            throw new ZongrenBizException(400, "err.client_not_found");
+        }
+        ClientApp app = clientAppGateway.findByClientId(clientId.trim())
+                .filter(a -> "ACTIVE".equalsIgnoreCase(a.getStatus()))
+                .orElseThrow(() -> new ZongrenBizException(404, "err.client_not_found"));
+        return new PublicClientMetaView(
+                app.getClientId(),
+                app.getAppCode(),
+                app.getAppNameZh(),
+                app.getAppNameEn(),
+                app.getAllowedChannels(),
+                app.getDefaultMaxDevices()
+        );
+    }
+
+    public String buildHostedAuthorizeRedirectPath(
+            String clientId,
+            String redirectUri,
+            String responseType,
+            String codeChallenge,
+            String codeChallengeMethod,
+            String state,
+            String scope,
+            String channel,
+            String deviceId,
+            String locale
+    ) {
+        if (isBlank(clientId)) {
+            throw new ZongrenBizException(400, "err.client_not_found");
+        }
+        if (!isBlank(responseType) && !"code".equalsIgnoreCase(responseType.trim())) {
+            throw new ZongrenBizException(400, "err.bad_request");
+        }
+        ClientApp app = clientAppGateway.findByClientId(clientId.trim())
+                .filter(a -> "ACTIVE".equalsIgnoreCase(a.getStatus()))
+                .orElseThrow(() -> new ZongrenBizException(400, "err.client_not_found"));
+        if (!PkcePolicy.isAllowedRedirectUri(redirectUri, app.getRedirectUris())) {
+            throw new ZongrenBizException(400, "err.redirect_uri_invalid");
+        }
+        if (isBlank(codeChallenge)) {
+            throw new ZongrenBizException(400, "err.pkce_required");
+        }
+        String method = isBlank(codeChallengeMethod) ? "S256" : codeChallengeMethod.trim().toUpperCase(Locale.ROOT);
+        if (!"S256".equals(method)) {
+            throw new ZongrenBizException(400, "err.pkce_required");
+        }
+        StringBuilder sb = new StringBuilder("/zongren/auth/authorize");
+        sb.append("?client_id=").append(urlEnc(app.getClientId()));
+        sb.append("&redirect_uri=").append(urlEnc(redirectUri.trim()));
+        sb.append("&response_type=code");
+        sb.append("&code_challenge=").append(urlEnc(codeChallenge.trim()));
+        sb.append("&code_challenge_method=S256");
+        if (!isBlank(state)) {
+            sb.append("&state=").append(urlEnc(state.trim()));
+        }
+        if (!isBlank(scope)) {
+            sb.append("&scope=").append(urlEnc(scope.trim()));
+        }
+        if (!isBlank(channel)) {
+            sb.append("&channel=").append(urlEnc(channel.trim()));
+        }
+        if (!isBlank(deviceId)) {
+            sb.append("&device_id=").append(urlEnc(deviceId.trim()));
+        }
+        if (!isBlank(locale)) {
+            sb.append("&locale=").append(urlEnc(locale.trim()));
+        }
+        return sb.toString();
     }
 
     public CustomerAuthTokenResponse refresh(TokenRefreshRequest request) {
@@ -389,6 +596,7 @@ public class ZongrenAuthApplicationService {
                 verified.tenantId(),
                 verified.customerId(),
                 verified.email(),
+                verified.phoneE164(),
                 verified.nickname(),
                 verified.eduVerified(),
                 verified.appCode(),
@@ -592,6 +800,51 @@ public class ZongrenAuthApplicationService {
         return created;
     }
 
+    private Customer createNewMobileCustomer(
+            long tenantId,
+            String phoneE164,
+            String passwordHash,
+            String nickname,
+            String locale,
+            String appCode,
+            Instant now
+    ) {
+        String customerNo = generateCustomerNo();
+        Customer created = customerGateway.create(Customer.builder()
+                .tenantId(tenantId)
+                .customerNo(customerNo)
+                .email(null)
+                .phoneE164(phoneE164)
+                .phoneVerified(true)
+                .passwordHash(passwordHash)
+                .nickname(nickname)
+                .avatarUrl("")
+                .locale(locale)
+                .eduVerified(false)
+                .eduDomain("")
+                .registerAppCode(appCode)
+                .registerSource("MOBILE_OTP")
+                .status("ACTIVE")
+                .lastLoginAt(now)
+                .createdAt(now)
+                .updatedAt(now)
+                .build());
+        recordVerifiedMobileIdentity(tenantId, created.getId(), phoneE164, now);
+        return created;
+    }
+
+    private void recordVerifiedMobileIdentity(long tenantId, long customerId, String phoneE164, Instant now) {
+        customerGateway.upsertIdentity(CustomerIdentity.builder()
+                .tenantId(tenantId)
+                .customerId(customerId)
+                .identityType("MOBILE")
+                .identifier(phoneE164)
+                .verified(true)
+                .verifiedAt(now)
+                .createdAt(now)
+                .build());
+    }
+
     private void recordVerifiedEmailIdentities(
             long tenantId,
             long customerId,
@@ -692,11 +945,14 @@ public class ZongrenAuthApplicationService {
                 .build();
         multiDeviceSessionStore.saveSlot(tenantId, customer.getId(), slotField, slot, refreshTtl);
 
+        String sessionContact = !isBlank(customer.getEmail())
+                ? customer.getEmail()
+                : (!isBlank(customer.getPhoneE164()) ? customer.getPhoneE164() : "");
         deviceSessionGateway.create(DeviceSession.builder()
                 .sessionId(sessionId)
                 .tenantId(tenantId)
                 .customerId(customer.getId())
-                .email(customer.getEmail())
+                .email(sessionContact)
                 .appCode(appCode)
                 .channel(channel)
                 .deviceId(deviceId)
@@ -740,6 +996,40 @@ public class ZongrenAuthApplicationService {
 
     private static long resolveTenantId(Long requestedTenantId) {
         return requestedTenantId != null && requestedTenantId > 0L ? requestedTenantId : 1L;
+    }
+
+    private static String resolveOtpChannel(String rawChannel, String email, String phone) {
+        if (!isBlank(rawChannel)) {
+            String upper = rawChannel.trim().toUpperCase(Locale.ROOT);
+            if ("SMS".equals(upper) || "PHONE".equals(upper) || "MOBILE".equals(upper)) {
+                return "SMS";
+            }
+            if ("EMAIL".equals(upper)) {
+                return "EMAIL";
+            }
+            throw new ZongrenBizException(400, "err.bad_request");
+        }
+        if (isBlank(email) && !isBlank(phone)) {
+            return "SMS";
+        }
+        return "EMAIL";
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String v : values) {
+            if (!isBlank(v)) {
+                return v.trim();
+            }
+        }
+        return null;
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.isBlank();
+    }
+
+    private static String urlEnc(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
     }
 
     private static String extractPlatform(String userAgent) {

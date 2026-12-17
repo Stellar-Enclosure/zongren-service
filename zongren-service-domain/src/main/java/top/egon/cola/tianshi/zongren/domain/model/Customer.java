@@ -16,6 +16,8 @@ public class Customer {
     private Long tenantId;
     private String customerNo;
     private String email;
+    private String phoneE164;
+    private boolean phoneVerified;
     private String passwordHash;
     private String nickname;
     private String avatarUrl;

@@ -6,11 +6,17 @@ import top.egon.cola.tianshi.zongren.common.ZongrenBizException;
 import top.egon.cola.tianshi.zongren.domain.gateway.CustomerGateway;
 import top.egon.cola.tianshi.zongren.domain.gateway.DeviceSessionGateway;
 import top.egon.cola.tianshi.zongren.domain.gateway.MultiDeviceSessionStore;
+import top.egon.cola.tianshi.zongren.domain.gateway.OtpStore;
 import top.egon.cola.tianshi.zongren.domain.gateway.PasswordHashGateway;
 import top.egon.cola.tianshi.zongren.domain.model.ActiveDeviceSlot;
 import top.egon.cola.tianshi.zongren.domain.model.Customer;
+import top.egon.cola.tianshi.zongren.domain.model.CustomerIdentity;
 import top.egon.cola.tianshi.zongren.domain.model.DeviceSession;
+import top.egon.cola.tianshi.zongren.domain.policy.AcademicEmailClassifier;
 import top.egon.cola.tianshi.zongren.domain.policy.ChannelAndDevicePolicy;
+import top.egon.cola.tianshi.zongren.domain.policy.PhoneNumberPolicy;
+import top.egon.cola.tianshi.zongren.facade.dto.BindEmailRequest;
+import top.egon.cola.tianshi.zongren.facade.dto.BindPhoneRequest;
 import top.egon.cola.tianshi.zongren.facade.dto.CustomerDeviceView;
 import top.egon.cola.tianshi.zongren.facade.dto.CustomerPrincipal;
 import top.egon.cola.tianshi.zongren.facade.dto.CustomerProfileView;
@@ -28,6 +34,7 @@ public class ZongrenCustomerApplicationService {
     private final CustomerGateway customerGateway;
     private final DeviceSessionGateway deviceSessionGateway;
     private final MultiDeviceSessionStore multiDeviceSessionStore;
+    private final OtpStore otpStore;
     private final PasswordHashGateway passwordHashGateway;
     private final Clock clock;
 
@@ -68,6 +75,84 @@ public class ZongrenCustomerApplicationService {
                 nextPasswordHash,
                 clock.instant()
         );
+        return ZongrenViewAssembler.toProfileView(updated);
+    }
+
+    public CustomerProfileView bindPhone(CustomerPrincipal principal, BindPhoneRequest request) {
+        if (request == null) {
+            throw new ZongrenBizException(400, "err.bad_request");
+        }
+        String phoneE164 = PhoneNumberPolicy.normalizeE164(request.phone(), "CN");
+        Instant now = clock.instant();
+        String otpKey = ZongrenAuthApplicationService.otpStoreKey("SMS", phoneE164);
+        if (!otpStore.verifyAndConsume(principal.tenantId(), otpKey, request.otpCode(), now.getEpochSecond())) {
+            throw new ZongrenBizException(400, "err.otp_invalid");
+        }
+        customerGateway.findByPhone(principal.tenantId(), phoneE164).ifPresent(other -> {
+            if (!other.getId().equals(principal.customerId())) {
+                throw new ZongrenBizException(409, "err.phone_already_bound");
+            }
+        });
+        Customer updated = customerGateway.updatePhone(principal.tenantId(), principal.customerId(), phoneE164, true, now);
+        customerGateway.upsertIdentity(CustomerIdentity.builder()
+                .tenantId(principal.tenantId())
+                .customerId(principal.customerId())
+                .identityType("MOBILE")
+                .identifier(phoneE164)
+                .verified(true)
+                .verifiedAt(now)
+                .createdAt(now)
+                .build());
+        return ZongrenViewAssembler.toProfileView(updated);
+    }
+
+    public CustomerProfileView bindEmail(CustomerPrincipal principal, BindEmailRequest request) {
+        if (request == null) {
+            throw new ZongrenBizException(400, "err.bad_request");
+        }
+        var classification = AcademicEmailClassifier.classify(request.email());
+        Instant now = clock.instant();
+        String otpKey = ZongrenAuthApplicationService.otpStoreKey("EMAIL", classification.normalizedEmail());
+        if (!otpStore.verifyAndConsume(principal.tenantId(), otpKey, request.otpCode(), now.getEpochSecond())) {
+            throw new ZongrenBizException(400, "err.otp_invalid");
+        }
+        customerGateway.findByEmail(principal.tenantId(), classification.normalizedEmail()).ifPresent(other -> {
+            if (!other.getId().equals(principal.customerId())) {
+                throw new ZongrenBizException(409, "err.email_already_bound");
+            }
+        });
+        Customer existing = customerGateway.findById(principal.tenantId(), principal.customerId())
+                .orElseThrow(() -> new ZongrenBizException(404, "err.customer_not_found"));
+        boolean eduVerified = existing.isEduVerified() || classification.academic();
+        String eduDomain = classification.academic() ? classification.domain() : existing.getEduDomain();
+        Customer updated = customerGateway.updateEmailAndEdu(
+                principal.tenantId(),
+                principal.customerId(),
+                classification.normalizedEmail(),
+                eduVerified,
+                eduDomain,
+                now
+        );
+        customerGateway.upsertIdentity(CustomerIdentity.builder()
+                .tenantId(principal.tenantId())
+                .customerId(principal.customerId())
+                .identityType("EMAIL")
+                .identifier(classification.normalizedEmail())
+                .verified(true)
+                .verifiedAt(now)
+                .createdAt(now)
+                .build());
+        if (classification.academic()) {
+            customerGateway.upsertIdentity(CustomerIdentity.builder()
+                    .tenantId(principal.tenantId())
+                    .customerId(principal.customerId())
+                    .identityType("EDU_EMAIL")
+                    .identifier(classification.normalizedEmail())
+                    .verified(true)
+                    .verifiedAt(now)
+                    .createdAt(now)
+                    .build());
+        }
         return ZongrenViewAssembler.toProfileView(updated);
     }
 

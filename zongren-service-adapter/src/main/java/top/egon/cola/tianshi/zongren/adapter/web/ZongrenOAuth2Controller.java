@@ -5,12 +5,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import top.egon.cola.tianshi.zongren.application.ZongrenAuthApplicationService;
 import top.egon.cola.tianshi.zongren.common.ZongrenOAuth2Exception;
@@ -20,6 +22,7 @@ import top.egon.cola.tianshi.zongren.facade.dto.OAuth2AuthorizeResponse;
 import top.egon.cola.tianshi.zongren.facade.dto.OAuth2TokenRequest;
 import top.egon.cola.tianshi.zongren.facade.dto.OAuth2TokenResponse;
 
+import java.net.URI;
 import java.util.Map;
 
 @RestController
@@ -44,6 +47,29 @@ public class ZongrenOAuth2Controller {
         String host = firstHeaderOrDefault(request, "X-Forwarded-Host", request.getHeader(HttpHeaders.HOST));
         String baseUrl = (host == null || host.isBlank()) ? "" : (proto + "://" + host);
         return authService.getOpenIdConfiguration(baseUrl);
+    }
+
+    @GetMapping("/oauth2/authorize")
+    public ResponseEntity<Void> authorizeBrowserRedirect(
+            @RequestParam(value = "client_id", required = false) String clientId,
+            @RequestParam(value = "redirect_uri", required = false) String redirectUri,
+            @RequestParam(value = "response_type", required = false) String responseType,
+            @RequestParam(value = "code_challenge", required = false) String codeChallenge,
+            @RequestParam(value = "code_challenge_method", required = false) String codeChallengeMethod,
+            @RequestParam(value = "state", required = false) String state,
+            @RequestParam(value = "scope", required = false) String scope,
+            @RequestParam(value = "channel", required = false) String channel,
+            @RequestParam(value = "device_id", required = false) String deviceId,
+            @RequestParam(value = "locale", required = false) String locale
+    ) {
+        String target = authService.buildHostedAuthorizeRedirectPath(
+                clientId, redirectUri, responseType, codeChallenge, codeChallengeMethod,
+                state, scope, channel, deviceId, locale
+        );
+        return ResponseEntity.status(HttpStatus.FOUND)
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                .location(URI.create(target))
+                .build();
     }
 
     @PostMapping("/oauth2/authorize")

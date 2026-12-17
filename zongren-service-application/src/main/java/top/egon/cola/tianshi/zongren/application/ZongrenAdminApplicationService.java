@@ -360,7 +360,7 @@ public class ZongrenAdminApplicationService {
                 customer.getTenantId(),
                 customer.getId(),
                 customer.getEmail(),
-                null,
+                customer.getPhoneE164(),
                 customer.getNickname(),
                 customer.isEduVerified(),
                 customer.getEduDomain(),

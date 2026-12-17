@@ -8,9 +8,13 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -21,6 +25,9 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.CorsConfigurationSource;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.web.filter.OncePerRequestFilter;
 import top.egon.cola.platform.tianquan.auth.starter.TianquanAuthProperties;
 import top.egon.cola.platform.tianquan.auth.starter.TianquanJwtVerificationException;
@@ -57,16 +64,20 @@ public class ZongrenSecurityConfiguration {
             TianquanJwtVerifier tianquanJwtVerifier,
             TianquanAuthProperties tianquanAuthProperties,
             ObjectProvider<TianquanDataScopeProvider> dataScopeProvider,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            Environment environment
     ) throws Exception {
         ZongrenRealmFilter realmFilter = new ZongrenRealmFilter(
                 zongrenAuthService, tianquanJwtVerifier, tianquanAuthProperties, dataScopeProvider, objectMapper
         );
         http
                 .csrf(AbstractHttpConfigurer::disable)
+                .cors(cors -> cors.configurationSource(corsConfigurationSource(environment)))
                 .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .dispatcherTypeMatchers(DispatcherType.ERROR, DispatcherType.FORWARD).permitAll()
+                        .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/oauth2/authorize").permitAll()
                         .requestMatchers(
                                 "/error",
                                 "/actuator/**",
@@ -94,6 +105,26 @@ public class ZongrenSecurityConfiguration {
                         })
                 );
         return http.build();
+    }
+
+    private static CorsConfigurationSource corsConfigurationSource(Environment environment) {
+        List<String> patterns = Binder.get(environment)
+                .bind("zongren.cors.allowed-origin-patterns", Bindable.listOf(String.class))
+                .orElse(List.of(
+                        "https://*.stellar.k8s.internal.egon.top",
+                        "http://127.0.0.1:*",
+                        "http://localhost:*"
+                ));
+        CorsConfiguration cfg = new CorsConfiguration();
+        cfg.setAllowedOriginPatterns(patterns);
+        cfg.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
+        cfg.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept", "Accept-Language", "X-Requested-With"));
+        cfg.setExposedHeaders(List.of("Location", "Cache-Control"));
+        cfg.setAllowCredentials(true);
+        cfg.setMaxAge(3600L);
+        UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        source.registerCorsConfiguration("/**", cfg);
+        return source;
     }
 
     private static String resolveMissingAuthKey(HttpServletRequest req) {
@@ -284,7 +315,8 @@ public class ZongrenSecurityConfiguration {
                 String uri,
                 String token
         ) throws IOException, ServletException {
-            boolean optionalAuthEndpoint = uri.startsWith("/api/v1/zongren/app/auth/");
+            boolean optionalAuthEndpoint = uri.startsWith("/api/v1/zongren/app/auth/")
+                    || ("GET".equalsIgnoreCase(req.getMethod()) && "/oauth2/authorize".equals(uri));
             if (!zongrenAuthService.isCustomerJwt(token)) {
                 if (optionalAuthEndpoint) {
                     chain.doFilter(req, resp);
