@@ -6,7 +6,6 @@ import top.egon.cola.tianshi.zongren.common.ZongrenBizException;
 import top.egon.cola.tianshi.zongren.common.ZongrenPageData;
 import top.egon.cola.tianshi.zongren.domain.gateway.ClientAppGateway;
 import top.egon.cola.tianshi.zongren.domain.gateway.CustomerGateway;
-import top.egon.cola.tianshi.zongren.domain.gateway.CustomerJwtGateway;
 import top.egon.cola.tianshi.zongren.domain.gateway.DeviceSessionGateway;
 import top.egon.cola.tianshi.zongren.domain.gateway.MultiDeviceSessionStore;
 import top.egon.cola.tianshi.zongren.domain.model.ActiveDeviceSlot;
@@ -28,7 +27,9 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -37,28 +38,93 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class ZongrenAdminApplicationService {
 
+    private static final int DEFAULT_OVERVIEW_DAYS = 14;
+    private static final int MIN_OVERVIEW_DAYS = 7;
+    private static final int MAX_OVERVIEW_DAYS = 90;
+
     private final CustomerGateway customerGateway;
     private final ClientAppGateway clientAppGateway;
     private final DeviceSessionGateway deviceSessionGateway;
     private final MultiDeviceSessionStore multiDeviceSessionStore;
-    private final CustomerJwtGateway customerJwtGateway;
     private final Clock clock;
 
-    public AdminOverviewView getOverview(long tenantId) {
+    public AdminOverviewView getOverview(long tenantId, Integer requestedDays) {
+        int windowDays = requestedDays == null
+                ? DEFAULT_OVERVIEW_DAYS
+                : Math.min(MAX_OVERVIEW_DAYS, Math.max(MIN_OVERVIEW_DAYS, requestedDays));
         Instant now = clock.instant();
         Instant todayStartUtc = LocalDate.ofInstant(now, ZoneOffset.UTC).atStartOfDay().toInstant(ZoneOffset.UTC);
-        OverviewStats stats = customerGateway.queryOverviewStats(tenantId, todayStartUtc, now);
+        OverviewStats stats = customerGateway.queryOverviewStats(tenantId, todayStartUtc, now, windowDays);
+
+        Map<String, ClientApp> appsByCode = new LinkedHashMap<>();
+        for (ClientApp app : clientAppGateway.listByTenant(tenantId)) {
+            if (app.getAppCode() != null && !app.getAppCode().isBlank()) {
+                appsByCode.putIfAbsent(app.getAppCode().trim().toLowerCase(Locale.ROOT), app);
+            }
+        }
+
+        Map<String, OverviewStats.AppMetricPoint> metricsByCode = new LinkedHashMap<>();
+        for (OverviewStats.AppMetricPoint metric : stats.appBreakdown()) {
+            metricsByCode.put(metric.appCode(), metric);
+        }
+        for (ClientApp app : appsByCode.values()) {
+            String code = app.getAppCode().trim().toLowerCase(Locale.ROOT);
+            if ("ACTIVE".equalsIgnoreCase(app.getStatus())) {
+                metricsByCode.putIfAbsent(code, new OverviewStats.AppMetricPoint(code, 0L, 0L, 0L));
+            }
+        }
+
+        List<AdminOverviewView.AppOverviewItem> appItems = metricsByCode.values().stream()
+                .map(metric -> {
+                    ClientApp app = appsByCode.get(metric.appCode());
+                    String nameZh = app != null && app.getAppNameZh() != null && !app.getAppNameZh().isBlank()
+                            ? app.getAppNameZh()
+                            : metric.appCode();
+                    String nameEn = app != null && app.getAppNameEn() != null && !app.getAppNameEn().isBlank()
+                            ? app.getAppNameEn()
+                            : nameZh;
+                    return new AdminOverviewView.AppOverviewItem(
+                            metric.appCode(),
+                            nameZh,
+                            nameEn,
+                            metric.totalCustomers(),
+                            metric.eduCustomers(),
+                            metric.onlineSessions()
+                    );
+                })
+                .sorted(Comparator.comparingLong((AdminOverviewView.AppOverviewItem item) ->
+                                item.totalCustomers() + item.onlineSessions()).reversed()
+                        .thenComparing(AdminOverviewView.AppOverviewItem::appCode))
+                .toList();
+
         return new AdminOverviewView(
                 stats.totalCustomers(),
                 stats.activeCustomers(),
                 stats.suspendedCustomers(),
                 stats.eduVerifiedCustomers(),
+                stats.passwordConfiguredCustomers(),
                 stats.todayNewCustomers(),
+                stats.active7dCustomers(),
                 stats.onlineDeviceSessions(),
                 stats.activeClientApps(),
-                customerJwtGateway.getIssuer(),
-                "/zongren/.well-known/jwks.json",
-                "smart-reader-desktop"
+                stats.windowDays(),
+                stats.dailyTrends().stream()
+                        .map(p -> new AdminOverviewView.DailyTrendItem(
+                                p.date(), p.newCustomers(), p.newEduCustomers(), p.activeUsers()))
+                        .toList(),
+                appItems,
+                stats.channelBreakdown().stream()
+                        .map(m -> new AdminOverviewView.MetricCountItem(m.code(), m.count()))
+                        .toList(),
+                stats.platformBreakdown().stream()
+                        .map(m -> new AdminOverviewView.MetricCountItem(m.code(), m.count()))
+                        .toList(),
+                stats.registerSourceBreakdown().stream()
+                        .map(m -> new AdminOverviewView.MetricCountItem(m.code(), m.count()))
+                        .toList(),
+                stats.topEduDomains().stream()
+                        .map(m -> new AdminOverviewView.MetricCountItem(m.code(), m.count()))
+                        .toList()
         );
     }
 

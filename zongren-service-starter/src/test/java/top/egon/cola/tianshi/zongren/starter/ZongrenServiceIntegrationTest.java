@@ -287,12 +287,25 @@ class ZongrenServiceIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + serviceJwt))
                 .andExpect(status().isUnauthorized());
 
-        // 4. Workforce Staff JWT succeeds on Admin overview, customer directory, client apps, and sessions
+        // 4. Workforce Staff JWT succeeds on Admin overview report (no internal issuer/jwks/clientId leakage),
+        //    customer directory, client apps, and sessions
         mockMvc.perform(get("/api/v1/zongren/admin/overview")
+                        .param("days", "7")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffJwt))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.totalCustomers").isNumber())
-                .andExpect(jsonPath("$.data.activeClientApps").isNumber());
+                .andExpect(jsonPath("$.data.activeClientApps").isNumber())
+                .andExpect(jsonPath("$.data.active7dCustomers").isNumber())
+                .andExpect(jsonPath("$.data.passwordConfiguredCustomers").isNumber())
+                .andExpect(jsonPath("$.data.windowDays").value(7))
+                .andExpect(jsonPath("$.data.dailyTrends.length()").value(7))
+                .andExpect(jsonPath("$.data.appBreakdown").isArray())
+                .andExpect(jsonPath("$.data.channelBreakdown").isArray())
+                .andExpect(jsonPath("$.data.registerSourceBreakdown").isArray())
+                .andExpect(jsonPath("$.data.topEduDomains").isArray())
+                .andExpect(jsonPath("$.data.issuer").doesNotExist())
+                .andExpect(jsonPath("$.data.jwksUri").doesNotExist())
+                .andExpect(jsonPath("$.data.defaultClientId").doesNotExist());
 
         mockMvc.perform(get("/api/v1/zongren/admin/customers")
                         .param("keyword", "consumer@example.org")

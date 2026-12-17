@@ -22,8 +22,12 @@ public class ZongrenAdminController {
 
     @GetMapping("/overview")
     @TianquanDataScope(menu = "zongren.page.overview")
-    public ZongrenApiResponse<AdminOverviewView> overview(Authentication auth, HttpServletRequest req) {
-        return ZongrenAppController.localizedOk(req, "msg.ok", adminService.getOverview(tenantOf(auth)));
+    public ZongrenApiResponse<AdminOverviewView> overview(
+            @RequestParam(defaultValue = "14") Integer days,
+            Authentication auth,
+            HttpServletRequest req
+    ) {
+        return ZongrenAppController.localizedOk(req, "msg.ok", adminService.getOverview(tenantOf(auth), days));
     }
 
     @GetMapping("/customers")

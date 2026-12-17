@@ -29,5 +29,5 @@ public interface CustomerGateway {
 
     ZongrenPageData<Customer> queryPage(CustomerQueryFilter filter);
 
-    OverviewStats queryOverviewStats(long tenantId, Instant todayStartUtc, Instant now);
+    OverviewStats queryOverviewStats(long tenantId, Instant todayStartUtc, Instant now, int windowDays);
 }

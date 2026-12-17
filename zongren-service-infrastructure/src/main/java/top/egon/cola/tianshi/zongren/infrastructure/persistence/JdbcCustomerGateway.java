@@ -17,9 +17,16 @@ import top.egon.cola.tianshi.zongren.domain.model.OverviewStats;
 
 import java.sql.PreparedStatement;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 
 import static top.egon.cola.tianshi.zongren.infrastructure.persistence.JdbcTimestampHelper.readInstant;
@@ -309,15 +316,30 @@ public class JdbcCustomerGateway implements CustomerGateway {
     }
 
     @Override
-    public OverviewStats queryOverviewStats(long tenantId, Instant todayStartUtc, Instant now) {
+    public OverviewStats queryOverviewStats(long tenantId, Instant todayStartUtc, Instant now, int windowDays) {
+        int safeWindowDays = Math.min(90, Math.max(7, windowDays));
+        LocalDate todayUtc = LocalDate.ofInstant(todayStartUtc, ZoneOffset.UTC);
+        LocalDate startDateUtc = todayUtc.minusDays(safeWindowDays - 1L);
+        Instant windowStartUtc = startDateUtc.atStartOfDay().toInstant(ZoneOffset.UTC);
+        Instant sevenDaysAgoUtc = now.minus(7, ChronoUnit.DAYS);
+
         long total = count("SELECT COUNT(*) FROM zr_customer WHERE tenant_id = ?", tenantId);
         long active = count("SELECT COUNT(*) FROM zr_customer WHERE tenant_id = ? AND status = 'ACTIVE'", tenantId);
         long suspended = count("SELECT COUNT(*) FROM zr_customer WHERE tenant_id = ? AND status = 'SUSPENDED'", tenantId);
         long edu = count("SELECT COUNT(*) FROM zr_customer WHERE tenant_id = ? AND edu_verified = TRUE", tenantId);
+        long passwordConfigured = count(
+                "SELECT COUNT(*) FROM zr_customer WHERE tenant_id = ? AND password_hash <> ''",
+                tenantId
+        );
         long todayNew = count(
                 "SELECT COUNT(*) FROM zr_customer WHERE tenant_id = ? AND created_at >= ?",
                 tenantId,
                 toUtcOffset(todayStartUtc)
+        );
+        long active7d = count(
+                "SELECT COUNT(*) FROM zr_customer WHERE tenant_id = ? AND last_login_at >= ?",
+                tenantId,
+                toUtcOffset(sevenDaysAgoUtc)
         );
         long onlineSessions = count(
                 "SELECT COUNT(*) FROM zr_device_session WHERE tenant_id = ? AND revoked = FALSE AND expires_at > ?",
@@ -328,7 +350,174 @@ public class JdbcCustomerGateway implements CustomerGateway {
                 "SELECT COUNT(*) FROM zr_client_app WHERE tenant_id = ? AND status = 'ACTIVE'",
                 tenantId
         );
-        return new OverviewStats(total, active, suspended, edu, todayNew, onlineSessions, activeApps);
+
+        List<OverviewStats.DailyTrendPoint> dailyTrends = queryDailyTrends(
+                tenantId, startDateUtc, todayUtc, windowStartUtc
+        );
+        List<OverviewStats.AppMetricPoint> appBreakdown = queryAppBreakdown(tenantId, now);
+        List<OverviewStats.NamedMetricCount> channelBreakdown = queryNamedCounts(
+                "SELECT COALESCE(NULLIF(LOWER(TRIM(channel)), ''), 'unknown') AS code, COUNT(*) AS cnt " +
+                        "FROM zr_device_session WHERE tenant_id = ? AND revoked = FALSE AND expires_at > ?",
+                " GROUP BY COALESCE(NULLIF(LOWER(TRIM(channel)), ''), 'unknown') ORDER BY cnt DESC, code ASC",
+                tenantId,
+                toUtcOffset(now)
+        );
+        List<OverviewStats.NamedMetricCount> platformBreakdown = queryNamedCounts(
+                "SELECT COALESCE(NULLIF(TRIM(platform), ''), 'Unknown') AS code, COUNT(*) AS cnt " +
+                        "FROM zr_device_session WHERE tenant_id = ? AND revoked = FALSE AND expires_at > ?",
+                " GROUP BY COALESCE(NULLIF(TRIM(platform), ''), 'Unknown') ORDER BY cnt DESC, code ASC LIMIT 10",
+                tenantId,
+                toUtcOffset(now)
+        );
+        List<OverviewStats.NamedMetricCount> registerSourceBreakdown = queryNamedCounts(
+                "SELECT COALESCE(NULLIF(UPPER(TRIM(register_source)), ''), 'UNKNOWN') AS code, COUNT(*) AS cnt " +
+                        "FROM zr_customer WHERE tenant_id = ?",
+                " GROUP BY COALESCE(NULLIF(UPPER(TRIM(register_source)), ''), 'UNKNOWN') ORDER BY cnt DESC, code ASC",
+                tenantId
+        );
+        List<OverviewStats.NamedMetricCount> topEduDomains = queryNamedCounts(
+                "SELECT LOWER(TRIM(edu_domain)) AS code, COUNT(*) AS cnt " +
+                        "FROM zr_customer WHERE tenant_id = ? AND edu_verified = TRUE AND TRIM(edu_domain) <> ''",
+                " GROUP BY LOWER(TRIM(edu_domain)) ORDER BY cnt DESC, code ASC LIMIT 8",
+                tenantId
+        );
+
+        return new OverviewStats(
+                total,
+                active,
+                suspended,
+                edu,
+                passwordConfigured,
+                todayNew,
+                active7d,
+                onlineSessions,
+                activeApps,
+                safeWindowDays,
+                dailyTrends,
+                appBreakdown,
+                channelBreakdown,
+                platformBreakdown,
+                registerSourceBreakdown,
+                topEduDomains
+        );
+    }
+
+    private List<OverviewStats.DailyTrendPoint> queryDailyTrends(
+            long tenantId,
+            LocalDate startDateUtc,
+            LocalDate todayUtc,
+            Instant windowStartUtc
+    ) {
+        Map<LocalDate, long[]> signupMap = new HashMap<>();
+        StringBuilder signupSql = new StringBuilder(
+                "SELECT CAST(created_at AT TIME ZONE 'UTC' AS DATE) AS stat_date, " +
+                        "COUNT(*) AS total_cnt, " +
+                        "SUM(CASE WHEN edu_verified = TRUE THEN 1 ELSE 0 END) AS edu_cnt " +
+                        "FROM zr_customer WHERE tenant_id = ? AND created_at >= ?"
+        );
+        List<Object> signupParams = new ArrayList<>();
+        signupParams.add(tenantId);
+        signupParams.add(toUtcOffset(windowStartUtc));
+        TianquanDataScopeSqlHelper.appendReadPredicate(
+                signupSql, signupParams, TianquanDataScopeSqlHelper.SqlColumns.standard(null)
+        );
+        signupSql.append(" GROUP BY CAST(created_at AT TIME ZONE 'UTC' AS DATE)");
+        jdbcTemplate.query(signupSql.toString(), rs -> {
+            LocalDate date = rs.getObject("stat_date", LocalDate.class);
+            if (date != null) {
+                signupMap.put(date, new long[]{rs.getLong("total_cnt"), rs.getLong("edu_cnt")});
+            }
+        }, signupParams.toArray());
+
+        Map<LocalDate, Long> activeUserMap = new HashMap<>();
+        StringBuilder loginSql = new StringBuilder(
+                "SELECT CAST(login_at AT TIME ZONE 'UTC' AS DATE) AS stat_date, " +
+                        "COUNT(DISTINCT customer_id) AS active_users " +
+                        "FROM zr_device_session WHERE tenant_id = ? AND login_at >= ?"
+        );
+        List<Object> loginParams = new ArrayList<>();
+        loginParams.add(tenantId);
+        loginParams.add(toUtcOffset(windowStartUtc));
+        TianquanDataScopeSqlHelper.appendReadPredicate(
+                loginSql, loginParams, TianquanDataScopeSqlHelper.SqlColumns.standard(null)
+        );
+        loginSql.append(" GROUP BY CAST(login_at AT TIME ZONE 'UTC' AS DATE)");
+        jdbcTemplate.query(loginSql.toString(), rs -> {
+            LocalDate date = rs.getObject("stat_date", LocalDate.class);
+            if (date != null) {
+                activeUserMap.put(date, rs.getLong("active_users"));
+            }
+        }, loginParams.toArray());
+
+        List<OverviewStats.DailyTrendPoint> points = new ArrayList<>();
+        for (LocalDate d = startDateUtc; !d.isAfter(todayUtc); d = d.plusDays(1)) {
+            long[] signups = signupMap.getOrDefault(d, new long[]{0L, 0L});
+            long activeUsers = activeUserMap.getOrDefault(d, 0L);
+            points.add(new OverviewStats.DailyTrendPoint(d.toString(), signups[0], signups[1], activeUsers));
+        }
+        return points;
+    }
+
+    private List<OverviewStats.AppMetricPoint> queryAppBreakdown(long tenantId, Instant now) {
+        Map<String, long[]> byApp = new LinkedHashMap<>();
+
+        StringBuilder customerSql = new StringBuilder(
+                "SELECT COALESCE(NULLIF(LOWER(TRIM(register_app_code)), ''), 'unknown') AS code, " +
+                        "COUNT(*) AS total_cnt, " +
+                        "SUM(CASE WHEN edu_verified = TRUE THEN 1 ELSE 0 END) AS edu_cnt " +
+                        "FROM zr_customer WHERE tenant_id = ?"
+        );
+        List<Object> customerParams = new ArrayList<>();
+        customerParams.add(tenantId);
+        TianquanDataScopeSqlHelper.appendReadPredicate(
+                customerSql, customerParams, TianquanDataScopeSqlHelper.SqlColumns.standard(null)
+        );
+        customerSql.append(" GROUP BY COALESCE(NULLIF(LOWER(TRIM(register_app_code)), ''), 'unknown')");
+        jdbcTemplate.query(customerSql.toString(), rs -> {
+            String code = rs.getString("code");
+            byApp.computeIfAbsent(code, k -> new long[3]);
+            long[] vals = byApp.get(code);
+            vals[0] = rs.getLong("total_cnt");
+            vals[1] = rs.getLong("edu_cnt");
+        }, customerParams.toArray());
+
+        StringBuilder sessionSql = new StringBuilder(
+                "SELECT COALESCE(NULLIF(LOWER(TRIM(app_code)), ''), 'unknown') AS code, COUNT(*) AS online_cnt " +
+                        "FROM zr_device_session WHERE tenant_id = ? AND revoked = FALSE AND expires_at > ?"
+        );
+        List<Object> sessionParams = new ArrayList<>();
+        sessionParams.add(tenantId);
+        sessionParams.add(toUtcOffset(now));
+        TianquanDataScopeSqlHelper.appendReadPredicate(
+                sessionSql, sessionParams, TianquanDataScopeSqlHelper.SqlColumns.standard(null)
+        );
+        sessionSql.append(" GROUP BY COALESCE(NULLIF(LOWER(TRIM(app_code)), ''), 'unknown')");
+        jdbcTemplate.query(sessionSql.toString(), rs -> {
+            String code = rs.getString("code");
+            byApp.computeIfAbsent(code, k -> new long[3]);
+            byApp.get(code)[2] = rs.getLong("online_cnt");
+        }, sessionParams.toArray());
+
+        return byApp.entrySet().stream()
+                .map(e -> new OverviewStats.AppMetricPoint(e.getKey(), e.getValue()[0], e.getValue()[1], e.getValue()[2]))
+                .sorted(Comparator.comparingLong((OverviewStats.AppMetricPoint p) ->
+                                p.totalCustomers() + p.onlineSessions()).reversed()
+                        .thenComparing(OverviewStats.AppMetricPoint::appCode))
+                .toList();
+    }
+
+    private List<OverviewStats.NamedMetricCount> queryNamedCounts(String baseSql, String groupOrderSuffix, Object... args) {
+        StringBuilder sb = new StringBuilder(baseSql);
+        List<Object> params = new ArrayList<>(List.of(args));
+        TianquanDataScopeSqlHelper.appendReadPredicate(
+                sb, params, TianquanDataScopeSqlHelper.SqlColumns.standard(null)
+        );
+        sb.append(groupOrderSuffix);
+        return jdbcTemplate.query(
+                sb.toString(),
+                (rs, rowNum) -> new OverviewStats.NamedMetricCount(rs.getString("code"), rs.getLong("cnt")),
+                params.toArray()
+        );
     }
 
     private long count(String sql, Object... args) {

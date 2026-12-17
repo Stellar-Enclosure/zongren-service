@@ -160,7 +160,19 @@ class ZongrenDataScopeIntegrationTest {
                 Set.of(), Set.of(), Map.of(), Map.of()
         ));
 
-        // 1. DEPT_AND_SUB sees Dept A + SubDept A1 client apps, NOT Dept B
+        // 1. DEPT_AND_SUB sees Dept A + SubDept A1 overview stats, NOT Dept B
+        mockMvc.perform(get("/api/v1/zongren/admin/overview")
+                        .param("days", "14")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + deptAMgrJwt))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.totalCustomers").value(2))
+                .andExpect(jsonPath("$.data.onlineDeviceSessions").value(2))
+                .andExpect(jsonPath("$.data.activeClientApps").value(2))
+                .andExpect(jsonPath("$.data.windowDays").value(14))
+                .andExpect(jsonPath("$.data.dailyTrends.length()").value(14))
+                .andExpect(jsonPath("$.data.issuer").doesNotExist());
+
+        // 1b. DEPT_AND_SUB sees Dept A + SubDept A1 client apps, NOT Dept B
         MvcResult clientsRes = mockMvc.perform(get("/api/v1/zongren/admin/client-apps")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + deptAMgrJwt))
                 .andExpect(status().isOk())
