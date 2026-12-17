@@ -6,6 +6,7 @@ import top.egon.cola.tianshi.zongren.common.ZongrenBizException;
 import top.egon.cola.tianshi.zongren.common.ZongrenPageData;
 import top.egon.cola.tianshi.zongren.domain.gateway.ClientAppGateway;
 import top.egon.cola.tianshi.zongren.domain.gateway.CustomerGateway;
+import top.egon.cola.tianshi.zongren.domain.gateway.CustomerJwtGateway;
 import top.egon.cola.tianshi.zongren.domain.gateway.DeviceSessionGateway;
 import top.egon.cola.tianshi.zongren.domain.gateway.MultiDeviceSessionStore;
 import top.egon.cola.tianshi.zongren.domain.model.ActiveDeviceSlot;
@@ -14,6 +15,8 @@ import top.egon.cola.tianshi.zongren.domain.model.Customer;
 import top.egon.cola.tianshi.zongren.domain.model.CustomerQueryFilter;
 import top.egon.cola.tianshi.zongren.domain.model.DeviceSession;
 import top.egon.cola.tianshi.zongren.domain.model.OverviewStats;
+import top.egon.cola.tianshi.zongren.domain.model.VerifiedCustomerToken;
+import top.egon.cola.tianshi.zongren.domain.policy.ChannelAndDevicePolicy;
 import top.egon.cola.tianshi.zongren.facade.dto.AdminCustomerDetailView;
 import top.egon.cola.tianshi.zongren.facade.dto.AdminOverviewView;
 import top.egon.cola.tianshi.zongren.facade.dto.AdminSessionView;
@@ -21,6 +24,7 @@ import top.egon.cola.tianshi.zongren.facade.dto.ClientAppView;
 import top.egon.cola.tianshi.zongren.facade.dto.CustomerProfileView;
 import top.egon.cola.tianshi.zongren.facade.dto.InternalCustomerSummaryView;
 import top.egon.cola.tianshi.zongren.facade.dto.SaveClientAppRequest;
+import top.egon.cola.tianshi.zongren.facade.dto.TokenIntrospectView;
 import top.egon.cola.tianshi.zongren.facade.dto.UpdateCustomerStatusRequest;
 
 import java.time.Clock;
@@ -41,11 +45,13 @@ public class ZongrenAdminApplicationService {
     private static final int DEFAULT_OVERVIEW_DAYS = 14;
     private static final int MIN_OVERVIEW_DAYS = 7;
     private static final int MAX_OVERVIEW_DAYS = 90;
+    private static final int MAX_BATCH_QUERY_IDS = 200;
 
     private final CustomerGateway customerGateway;
     private final ClientAppGateway clientAppGateway;
     private final DeviceSessionGateway deviceSessionGateway;
     private final MultiDeviceSessionStore multiDeviceSessionStore;
+    private final CustomerJwtGateway customerJwtGateway;
     private final Clock clock;
 
     public AdminOverviewView getOverview(long tenantId, Integer requestedDays) {
@@ -286,6 +292,86 @@ public class ZongrenAdminApplicationService {
         Customer customer = customerGateway.findById(tenantId, customerId)
                 .orElseThrow(() -> new ZongrenBizException(404, "err.customer_not_found"));
         return ZongrenViewAssembler.toInternalSummary(customer);
+    }
+
+    public List<InternalCustomerSummaryView> batchGetInternalCustomerSummaries(long tenantId, List<Long> customerIds) {
+        if (customerIds == null || customerIds.isEmpty()) {
+            return List.of();
+        }
+        List<Long> validIds = customerIds.stream()
+                .filter(id -> id != null && id > 0L)
+                .distinct()
+                .toList();
+        if (validIds.size() > MAX_BATCH_QUERY_IDS) {
+            throw new ZongrenBizException(400, "err.bad_request");
+        }
+        if (validIds.isEmpty()) {
+            return List.of();
+        }
+        return customerGateway.findByIds(tenantId, validIds).stream()
+                .map(ZongrenViewAssembler::toInternalSummary)
+                .toList();
+    }
+
+    public TokenIntrospectView introspectCustomerToken(String rawToken) {
+        if (rawToken == null || rawToken.isBlank()) {
+            return TokenIntrospectView.inactive("TOKEN_MISSING");
+        }
+        String trimmed = rawToken.trim();
+        if (!customerJwtGateway.isCustomerJwt(trimmed)) {
+            return TokenIntrospectView.inactive("NOT_CUSTOMER_TOKEN");
+        }
+        Instant now = clock.instant();
+        final VerifiedCustomerToken verified;
+        try {
+            verified = customerJwtGateway.verifyAccessToken(trimmed, now);
+        } catch (ZongrenBizException ex) {
+            return TokenIntrospectView.inactive("TOKEN_INVALID");
+        }
+
+        String channel = ChannelAndDevicePolicy.normalizeChannel(verified.channel());
+        String deviceId = ChannelAndDevicePolicy.normalizeDeviceId(verified.deviceId());
+        String slotField = ChannelAndDevicePolicy.buildSlotField(channel, deviceId);
+        boolean slotActive = multiDeviceSessionStore.isAccessTokenActive(
+                verified.tenantId(),
+                verified.customerId(),
+                slotField,
+                verified.jti(),
+                now.getEpochSecond()
+        );
+        if (!slotActive) {
+            return TokenIntrospectView.inactive("SESSION_REVOKED");
+        }
+
+        Customer customer = customerGateway.findById(verified.tenantId(), verified.customerId()).orElse(null);
+        if (customer == null) {
+            return TokenIntrospectView.inactive("CUSTOMER_NOT_FOUND");
+        }
+        if (!customer.isActive()) {
+            return TokenIntrospectView.inactive("CUSTOMER_SUSPENDED");
+        }
+
+        return new TokenIntrospectView(
+                true,
+                "OK",
+                "c:" + customer.getId(),
+                "CUSTOMER",
+                "access",
+                customer.getTenantId(),
+                customer.getId(),
+                customer.getEmail(),
+                null,
+                customer.getNickname(),
+                customer.isEduVerified(),
+                customer.getEduDomain(),
+                customer.getStatus(),
+                verified.appCode(),
+                channel,
+                deviceId,
+                verified.sessionId(),
+                verified.jti(),
+                verified.expiresAt() != null ? verified.expiresAt().getEpochSecond() : null
+        );
     }
 
     private static void validateClientAppRequest(SaveClientAppRequest req) {

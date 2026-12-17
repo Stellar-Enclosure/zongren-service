@@ -8,7 +8,12 @@ import top.egon.cola.tianshi.zongren.application.ZongrenAdminApplicationService;
 import top.egon.cola.tianshi.zongren.common.ZongrenApiResponse;
 import top.egon.cola.tianshi.zongren.common.ZongrenBizException;
 import top.egon.cola.tianshi.zongren.facade.dto.AdminActorPrincipal;
+import top.egon.cola.tianshi.zongren.facade.dto.BatchCustomerQueryRequest;
 import top.egon.cola.tianshi.zongren.facade.dto.InternalCustomerSummaryView;
+import top.egon.cola.tianshi.zongren.facade.dto.TokenIntrospectRequest;
+import top.egon.cola.tianshi.zongren.facade.dto.TokenIntrospectView;
+
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/v1/zongren/internal")
@@ -30,5 +35,37 @@ public class ZongrenInternalController {
         long effTenantId = (tenantId != null && tenantId > 0L) ? tenantId : actor.resolvedTenantId();
         var summary = adminService.getInternalCustomerSummary(effTenantId, id);
         return ZongrenAppController.localizedOk(req, "msg.ok", summary);
+    }
+
+    @PostMapping("/tokens/introspect")
+    public ZongrenApiResponse<TokenIntrospectView> introspectToken(
+            @RequestBody(required = false) TokenIntrospectRequest request,
+            Authentication auth,
+            HttpServletRequest req
+    ) {
+        requireInternalActor(auth);
+        String rawToken = request == null ? null : request.token();
+        return ZongrenAppController.localizedOk(req, "msg.ok", adminService.introspectCustomerToken(rawToken));
+    }
+
+    @PostMapping("/customers/batch-query")
+    public ZongrenApiResponse<List<InternalCustomerSummaryView>> batchQueryCustomers(
+            @RequestBody(required = false) BatchCustomerQueryRequest request,
+            Authentication auth,
+            HttpServletRequest req
+    ) {
+        AdminActorPrincipal actor = requireInternalActor(auth);
+        long effTenantId = (request != null && request.tenantId() != null && request.tenantId() > 0L)
+                ? request.tenantId()
+                : actor.resolvedTenantId();
+        List<Long> ids = request == null ? List.of() : request.customerIds();
+        return ZongrenAppController.localizedOk(req, "msg.ok", adminService.batchGetInternalCustomerSummaries(effTenantId, ids));
+    }
+
+    private static AdminActorPrincipal requireInternalActor(Authentication auth) {
+        if (auth == null || !(auth.getPrincipal() instanceof AdminActorPrincipal actor)) {
+            throw new ZongrenBizException(401, "err.internal_auth_required");
+        }
+        return actor;
     }
 }

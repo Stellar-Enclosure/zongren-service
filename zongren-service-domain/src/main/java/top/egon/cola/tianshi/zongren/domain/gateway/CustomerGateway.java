@@ -7,6 +7,7 @@ import top.egon.cola.tianshi.zongren.domain.model.CustomerQueryFilter;
 import top.egon.cola.tianshi.zongren.domain.model.OverviewStats;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -14,6 +15,8 @@ public interface CustomerGateway {
     Optional<Customer> findByEmail(long tenantId, String normalizedEmail);
 
     Optional<Customer> findById(long tenantId, long customerId);
+
+    List<Customer> findByIds(long tenantId, Collection<Long> customerIds);
 
     Customer create(Customer customer);
 

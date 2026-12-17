@@ -283,6 +283,45 @@ class ZongrenServiceIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + serviceJwt))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.email").value("consumer@example.org"));
+
+        // Polyglot internal token introspect & batch customer query
+        mockMvc.perform(post("/api/v1/zongren/internal/tokens/introspect")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of("token", customerJwt))))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/v1/zongren/internal/tokens/introspect")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + serviceJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of("token", customerJwt))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.active").value(true))
+                .andExpect(jsonPath("$.data.sub").value("c:" + customerId))
+                .andExpect(jsonPath("$.data.customerId").value(customerId))
+                .andExpect(jsonPath("$.data.email").value("consumer@example.org"))
+                .andExpect(jsonPath("$.data.status").value("ACTIVE"));
+
+        mockMvc.perform(post("/api/v1/zongren/internal/tokens/introspect")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + serviceJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of("token", staffJwt))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.active").value(false))
+                .andExpect(jsonPath("$.data.reason").value("NOT_CUSTOMER_TOKEN"));
+
+        mockMvc.perform(post("/api/v1/zongren/internal/customers/batch-query")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + serviceJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of(
+                                "tenantId", 1,
+                                "customerIds", java.util.List.of(customerId, 999999L)
+                        ))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].id").value(customerId))
+                .andExpect(jsonPath("$.data[0].email").value("consumer@example.org"));
+
         mockMvc.perform(get("/api/v1/zongren/admin/overview")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + serviceJwt))
                 .andExpect(status().isUnauthorized());
@@ -363,6 +402,14 @@ class ZongrenServiceIntegrationTest {
         mockMvc.perform(get("/api/v1/zongren/app/me")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerJwt))
                 .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/v1/zongren/internal/tokens/introspect")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + serviceJwt)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(Map.of("token", customerJwt))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.active").value(false))
+                .andExpect(jsonPath("$.data.reason").value("SESSION_REVOKED"));
     }
 
     @Test

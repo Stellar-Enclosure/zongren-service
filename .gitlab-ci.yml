@@ -12,3 +12,17 @@ variables:
   STELLAR_JAR_PATH: zongren-service-starter/target/zongren-service-starter-0.1.0.jar
   STELLAR_DOCKERFILE: deploy/container/Dockerfile
   STELLAR_GENERATE_WORKER_PROBE: "false"
+
+publish-auth-starter:
+  extends: .stellar-maven
+  stage: publish
+  needs: [stellar-ci-files, verify-build]
+  resource_group: nexus-maven
+  variables:
+    STELLAR_MAVEN_MODULES: ":zongren-auth-starter"
+  script:
+    - bash .stellar-ci/maven.sh library
+  rules:
+    - if: '$CI_COMMIT_REF_PROTECTED == "true" && ($CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "dev")'
+      changes:
+        - zongren-auth-starter/pom.xml

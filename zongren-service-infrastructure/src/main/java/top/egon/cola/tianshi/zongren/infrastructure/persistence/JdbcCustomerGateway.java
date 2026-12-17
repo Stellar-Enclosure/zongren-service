@@ -21,13 +21,16 @@ import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 import static top.egon.cola.tianshi.zongren.infrastructure.persistence.JdbcTimestampHelper.readInstant;
 import static top.egon.cola.tianshi.zongren.infrastructure.persistence.JdbcTimestampHelper.toUtcOffset;
@@ -103,6 +106,30 @@ public class JdbcCustomerGateway implements CustomerGateway {
             }
         }
         return Optional.of(list.getFirst());
+    }
+
+    @Override
+    public List<Customer> findByIds(long tenantId, Collection<Long> customerIds) {
+        if (customerIds == null || customerIds.isEmpty()) {
+            return List.of();
+        }
+        List<Long> validIds = customerIds.stream()
+                .filter(id -> id != null && id > 0L)
+                .collect(Collectors.toCollection(LinkedHashSet::new))
+                .stream()
+                .toList();
+        if (validIds.isEmpty()) {
+            return List.of();
+        }
+        String placeholders = validIds.stream().map(ignored -> "?").collect(Collectors.joining(", "));
+        List<Object> params = new ArrayList<>(validIds.size() + 1);
+        params.add(tenantId);
+        params.addAll(validIds);
+        return jdbcTemplate.query(
+                "SELECT * FROM zr_customer WHERE tenant_id = ? AND id IN (" + placeholders + ") ORDER BY id ASC",
+                CUSTOMER_MAPPER,
+                params.toArray()
+        );
     }
 
     @Override

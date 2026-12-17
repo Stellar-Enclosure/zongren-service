@@ -24,6 +24,7 @@
     </properties>
 
     <modules>
+        <module>zongren-auth-starter</module>
         <module>zongren-service-common</module>
         <module>zongren-service-facade</module>
         <module>zongren-service-domain</module>
@@ -39,6 +40,11 @@
                 <groupId>top.egon</groupId>
                 <artifactId>tianquan-auth-starter</artifactId>
                 <version>0.1.2</version>
+            </dependency>
+            <dependency>
+                <groupId>top.egon</groupId>
+                <artifactId>zongren-auth-starter</artifactId>
+                <version>${project.version}</version>
             </dependency>
             <dependency>
                 <groupId>top.egon</groupId>
