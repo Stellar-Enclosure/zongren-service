@@ -28,7 +28,7 @@
 - `zongren-service-facade`：对外 DTO / VO 契约。
 - `zongren-service-domain`：客户账号、学术邮箱识别、PKCE 校验、多设备槽位淘汰策略与领域网关端口。
 - `zongren-service-application`：C 端认证用例、客户自助档案用例与运营管理编排。
-- `zongren-service-infrastructure`：Flyway 数据库迁移、PostgreSQL JDBC 持久化、独立 RS256 JWT 签发与 Redis 多设备会话实现。
+- `zongren-service-infrastructure`：Spring JDBC 数据库 Schema 自动初始化、PostgreSQL JDBC 持久化、独立 RS256 JWT 签发与 Redis 多设备会话实现。
 - `zongren-service-adapter`：三平面安全过滤链与标准 RESTful 控制器、OpenAPI 3.1 接口目录上报。
 - `zongren-service-starter`：Spring Boot 启动入口与集成测试。
 
