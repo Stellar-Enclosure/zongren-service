@@ -38,7 +38,7 @@ public class ZongrenAdminController {
             @RequestParam(required = false) Boolean eduVerified,
             @RequestParam(required = false) String appCode,
             @RequestParam(defaultValue = "1") int pageNo,
-            @RequestParam(defaultValue = "20") int pageSize,
+            @RequestParam(defaultValue = "50") int pageSize,
             Authentication auth,
             HttpServletRequest req
     ) {

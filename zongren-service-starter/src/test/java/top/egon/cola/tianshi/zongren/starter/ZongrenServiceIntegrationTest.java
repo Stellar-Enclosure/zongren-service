@@ -350,7 +350,15 @@ class ZongrenServiceIntegrationTest {
                         .param("keyword", "consumer@example.org")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffJwt))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.total").value(1));
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.pageSize").value(50));
+
+        mockMvc.perform(get("/api/v1/zongren/admin/customers")
+                        .param("keyword", "consumer@example.org")
+                        .param("pageSize", "1000")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffJwt))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.pageSize").value(1000));
 
         mockMvc.perform(get("/api/v1/zongren/admin/customers/" + customerId)
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + staffJwt))

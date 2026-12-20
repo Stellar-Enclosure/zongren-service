@@ -369,7 +369,7 @@ public class JdbcCustomerGateway implements CustomerGateway {
     @Override
     public ZongrenPageData<Customer> queryPage(CustomerQueryFilter filter) {
         int pageNo = Math.max(1, filter.pageNo());
-        int pageSize = Math.min(200, Math.max(1, filter.pageSize()));
+        int pageSize = Math.max(1, filter.pageSize());
 
         StringBuilder where = new StringBuilder(" WHERE tenant_id = ?");
         List<Object> params = new ArrayList<>();
