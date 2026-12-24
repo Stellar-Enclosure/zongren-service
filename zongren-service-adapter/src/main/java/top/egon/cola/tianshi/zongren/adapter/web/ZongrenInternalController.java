@@ -5,11 +5,17 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import top.egon.cola.tianshi.zongren.application.ZongrenAdminApplicationService;
+import top.egon.cola.tianshi.zongren.application.ZongrenInternalCustomerApplicationService;
 import top.egon.cola.tianshi.zongren.common.ZongrenApiResponse;
 import top.egon.cola.tianshi.zongren.common.ZongrenBizException;
 import top.egon.cola.tianshi.zongren.facade.dto.AdminActorPrincipal;
 import top.egon.cola.tianshi.zongren.facade.dto.BatchCustomerQueryRequest;
+import top.egon.cola.tianshi.zongren.facade.dto.InternalAuthenticateOtpRequest;
+import top.egon.cola.tianshi.zongren.facade.dto.InternalCustomerAuthView;
 import top.egon.cola.tianshi.zongren.facade.dto.InternalCustomerSummaryView;
+import top.egon.cola.tianshi.zongren.facade.dto.InternalRegisterCustomerRequest;
+import top.egon.cola.tianshi.zongren.facade.dto.InternalResetPasswordRequest;
+import top.egon.cola.tianshi.zongren.facade.dto.InternalVerifyPasswordRequest;
 import top.egon.cola.tianshi.zongren.facade.dto.TokenIntrospectRequest;
 import top.egon.cola.tianshi.zongren.facade.dto.TokenIntrospectView;
 
@@ -21,6 +27,50 @@ import java.util.List;
 public class ZongrenInternalController {
 
     private final ZongrenAdminApplicationService adminService;
+    private final ZongrenInternalCustomerApplicationService internalCustomerService;
+
+    @PostMapping("/customers/authenticate-otp")
+    public ZongrenApiResponse<InternalCustomerAuthView> authenticateOtp(
+            @RequestBody InternalAuthenticateOtpRequest request,
+            Authentication auth,
+            HttpServletRequest req
+    ) {
+        AdminActorPrincipal actor = requireInternalActor(auth);
+        InternalCustomerAuthView view = internalCustomerService.authenticateOtp(actor.resolvedTenantId(), request);
+        return ZongrenAppController.localizedOk(req, "msg.ok", view);
+    }
+
+    @PostMapping("/customers/register")
+    public ZongrenApiResponse<InternalCustomerAuthView> registerCustomer(
+            @RequestBody InternalRegisterCustomerRequest request,
+            Authentication auth,
+            HttpServletRequest req
+    ) {
+        AdminActorPrincipal actor = requireInternalActor(auth);
+        InternalCustomerAuthView view = internalCustomerService.register(actor.resolvedTenantId(), request);
+        return ZongrenAppController.localizedOk(req, "msg.ok", view);
+    }
+
+    @PostMapping("/customers/verify-password")
+    public ZongrenApiResponse<InternalCustomerAuthView> verifyPassword(
+            @RequestBody InternalVerifyPasswordRequest request,
+            Authentication auth,
+            HttpServletRequest req
+    ) {
+        AdminActorPrincipal actor = requireInternalActor(auth);
+        InternalCustomerAuthView view = internalCustomerService.verifyPassword(actor.resolvedTenantId(), request);
+        return ZongrenAppController.localizedOk(req, "msg.ok", view);
+    }
+
+    @PostMapping("/customers/reset-password")
+    public ZongrenApiResponse<Void> resetPassword(
+            @RequestBody InternalResetPasswordRequest request,
+            Authentication auth
+    ) {
+        AdminActorPrincipal actor = requireInternalActor(auth);
+        internalCustomerService.resetPassword(actor.resolvedTenantId(), request);
+        return ZongrenApiResponse.ok(null);
+    }
 
     @GetMapping("/customers/{id}")
     public ZongrenApiResponse<InternalCustomerSummaryView> customerSummary(
@@ -29,9 +79,7 @@ public class ZongrenInternalController {
             Authentication auth,
             HttpServletRequest req
     ) {
-        if (auth == null || !(auth.getPrincipal() instanceof AdminActorPrincipal actor)) {
-            throw new ZongrenBizException(401, "err.internal_auth_required");
-        }
+        AdminActorPrincipal actor = requireInternalActor(auth);
         long effTenantId = (tenantId != null && tenantId > 0L) ? tenantId : actor.resolvedTenantId();
         var summary = adminService.getInternalCustomerSummary(effTenantId, id);
         return ZongrenAppController.localizedOk(req, "msg.ok", summary);

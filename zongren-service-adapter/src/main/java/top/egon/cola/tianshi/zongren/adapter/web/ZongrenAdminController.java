@@ -56,7 +56,7 @@ public class ZongrenAdminController {
         return ZongrenAppController.localizedOk(req, "msg.ok", adminService.getCustomerDetail(tenantOf(auth), id));
     }
 
-    @PatchMapping("/customers/{id}/status")
+    @RequestMapping(value = "/customers/{id}/status", method = {RequestMethod.PATCH, RequestMethod.POST})
     @TianquanDataScope(
             menu = "zongren.page.customers",
             action = "zongren:customer:status",
@@ -128,10 +128,11 @@ public class ZongrenAdminController {
     )
     public ZongrenApiResponse<Void> revokeSession(
             @PathVariable("sessionId") String sessionId,
+            @RequestParam(value = "customerId", required = false) Long customerId,
             Authentication auth,
             HttpServletRequest req
     ) {
-        adminService.revokeSession(tenantOf(auth), sessionId);
+        adminService.revokeSession(tenantOf(auth), sessionId, customerId);
         return ZongrenAppController.localizedOk(req, "msg.session_revoked", null);
     }
 

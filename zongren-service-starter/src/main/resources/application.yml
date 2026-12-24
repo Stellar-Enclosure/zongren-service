@@ -72,6 +72,7 @@ tianquan:
     jwks-uri: ${TIANQUAN_AUTH_JWKS_URI:http://tianquan-service.ziwei-test.svc.cluster.local:18120/oauth2/jwks}
     token-uri: ${TIANQUAN_AUTH_TOKEN_URI:http://tianquan-service.ziwei-test.svc.cluster.local:18120/oauth2/token}
     audience: ${TIANQUAN_AUTH_AUDIENCE:}
+    customer-audience: ${TIANQUAN_AUTH_CUSTOMER_AUDIENCE:stellar-toc}
     trust-cert-path: ${TIANQUAN_AUTH_TRUST_CERT_PATH:/etc/stellar/trust/ca.crt}
     data-scope:
       enabled: ${TIANQUAN_AUTH_DATA_SCOPE_ENABLED:true}
@@ -93,20 +94,11 @@ tianquan:
       key-prefix: ${TIANQUAN_AUTH_REDIS_KEY_PREFIX:tq:auth:sess}
 
 zongren:
-  jwt:
-    private-key-path: ${ZONGREN_JWT_PRIVATE_KEY_PATH:}
-    public-key-path: ${ZONGREN_JWT_PUBLIC_KEY_PATH:}
-    kid: ${ZONGREN_JWT_KID:zongren-rs256-202612}
-    issuer: ${ZONGREN_JWT_ISSUER:https://zongren.stellar.internal}
-    audience: ${ZONGREN_JWT_AUDIENCE:stellar-toc}
-    default-access-ttl-sec: ${ZONGREN_JWT_ACCESS_TTL_SEC:1800}
-    default-refresh-ttl-sec: ${ZONGREN_JWT_REFRESH_TTL_SEC:2592000}
   otp:
     dev-echo: ${ZONGREN_OTP_DEV_ECHO:true}
     ttl-sec: ${ZONGREN_OTP_TTL_SEC:300}
     cooldown-sec: ${ZONGREN_OTP_COOLDOWN_SEC:0}
   redis:
-    session-key-prefix: ${ZONGREN_REDIS_SESSION_KEY_PREFIX:stellar:zr:sess}
     otp-key-prefix: ${ZONGREN_REDIS_OTP_KEY_PREFIX:stellar:zr:otp}
   bodu:
     enabled: ${BODU_INTEGRATION_ENABLED:true}

@@ -16,7 +16,7 @@
     <version>0.1.0</version>
     <packaging>pom</packaging>
     <name>zongren-service</name>
-    <description>Zongren (Tianshi C-End Consumer Identity, Passwordless OTP, OAuth2.1 PKCE, and Multi-Device Session Center) in Stellar-Enclosure COLA-Web architecture.</description>
+    <description>Zongren (Tianshi ToC Customer Domain, Academic Identity, and Device Session Governance Middle-Platform) in Stellar-Enclosure COLA-Web architecture.</description>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -24,7 +24,6 @@
     </properties>
 
     <modules>
-        <module>zongren-auth-starter</module>
         <module>zongren-service-common</module>
         <module>zongren-service-facade</module>
         <module>zongren-service-domain</module>
@@ -39,12 +38,7 @@
             <dependency>
                 <groupId>top.egon</groupId>
                 <artifactId>tianquan-auth-starter</artifactId>
-                <version>0.1.2</version>
-            </dependency>
-            <dependency>
-                <groupId>top.egon</groupId>
-                <artifactId>zongren-auth-starter</artifactId>
-                <version>${project.version}</version>
+                <version>0.2.0</version>
             </dependency>
             <dependency>
                 <groupId>com.googlecode.libphonenumber</groupId>

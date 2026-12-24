@@ -31,9 +31,6 @@ tianquan:
       key-prefix: ${TIANQUAN_AUTH_REDIS_KEY_PREFIX:stellar:tq:sess}
 
 zongren:
-  jwt:
-    private-key-path: ${ZONGREN_JWT_PRIVATE_KEY_PATH:/etc/stellar/zongren-jwt/private.pem}
-    public-key-path: ${ZONGREN_JWT_PUBLIC_KEY_PATH:/etc/stellar/zongren-jwt/public.pem}
   otp:
     dev-echo: ${ZONGREN_OTP_DEV_ECHO:false}
     cooldown-sec: ${ZONGREN_OTP_COOLDOWN_SEC:60}

@@ -17,6 +17,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import top.egon.cola.platform.tianquan.auth.starter.TianquanSessionStore;
 import top.egon.cola.platform.tianquan.auth.starter.datascope.TianquanCompiledScopeVO;
 import top.egon.cola.platform.tianquan.auth.starter.datascope.TianquanDataScopeProvider;
 import top.egon.cola.platform.tianquan.auth.starter.datascope.TianquanMeDataScopeVO;
@@ -62,6 +63,9 @@ class ZongrenDataScopeIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private TianquanSessionStore tianquanSessionStore;
 
     private final ObjectMapper mapper = new ObjectMapper();
 
@@ -221,7 +225,7 @@ class ZongrenDataScopeIntegrationTest {
         mockMvc.perform(patch("/api/v1/zongren/admin/customers/" + custBId + "/status")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + deptAMgrJwt)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(mapper.writeValueAsString(Map.of("status", "SUSPENDED", "reason", "cross-dept"))))
+                        .content(mapper.writeValueAsString(Map.of("status", "FROZEN", "reason", "cross-dept"))))
                 .andExpect(status().isForbidden());
 
         mockMvc.perform(post("/api/v1/zongren/admin/sessions/sess-ds-b/revoke")
@@ -296,29 +300,40 @@ class ZongrenDataScopeIntegrationTest {
         List<String> superClients = extractFieldList(superRes, "clientId");
         assertThat(superClients).contains("client-dept-a", "client-sub-a1", "client-dept-b", "client-created-a");
 
-        // 9. C-end /app/** endpoints remain completely unaffected by ToB Staff DataScope!
-        MvcResult otpRes = mockMvc.perform(post("/api/v1/zongren/app/auth/send-otp")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(mapper.writeValueAsString(Map.of("email", "toc.unaffected@example.com", "purpose", "LOGIN"))))
-                .andExpect(status().isOk())
-                .andReturn();
-        String otp = mapper.readTree(otpRes.getResponse().getContentAsString(StandardCharsets.UTF_8))
-                .path("data").path("debugOtpCode").asText();
-        MvcResult loginRes = mockMvc.perform(post("/api/v1/zongren/app/auth/login-otp")
+        // 9. C-end /app/** and /internal/** endpoints remain completely unaffected by ToB Staff DataScope!
+        String tianquanM2mJwt = TianquanTestJwtHelper.issueServiceToken("tianquan-service", "zongren:internal");
+        MvcResult authOtpRes = mockMvc.perform(post("/api/v1/zongren/internal/customers/authenticate-otp")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + tianquanM2mJwt)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(mapper.writeValueAsString(Map.of(
+                                "tenantId", 1,
+                                "channel", "EMAIL",
                                 "email", "toc.unaffected@example.com",
-                                "otpCode", otp,
                                 "appCode", "smart-reader",
-                                "channel", "desktop",
-                                "deviceId", "toc-dev-1"
+                                "locale", "zh-CN"
                         ))))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.newlyRegistered").value(true))
                 .andReturn();
-        String customerJwt = mapper.readTree(loginRes.getResponse().getContentAsString(StandardCharsets.UTF_8))
-                .path("data").path("accessToken").asText();
+        long tocCustomerId = mapper.readTree(authOtpRes.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data").path("customerId").asLong();
+
+        var issuedToc = TianquanTestJwtHelper.issueCustomerToken(
+                tianquanSessionStore,
+                1L,
+                tocCustomerId,
+                "toc.unaffected@example.com",
+                "",
+                "toc.unaffected",
+                false,
+                "smart-reader",
+                "desktop",
+                "toc-dev-1",
+                "toc-sid-1",
+                2
+        );
         mockMvc.perform(get("/api/v1/zongren/app/me")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + customerJwt))
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + issuedToc.accessToken()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.email").value("toc.unaffected@example.com"));
     }

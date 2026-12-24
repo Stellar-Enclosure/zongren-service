@@ -14,6 +14,10 @@
     <dependencies>
         <dependency>
             <groupId>top.egon</groupId>
+            <artifactId>tianquan-auth-starter</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>top.egon</groupId>
             <artifactId>zongren-service-domain</artifactId>
         </dependency>
         <dependency>

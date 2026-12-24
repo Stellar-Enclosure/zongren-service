@@ -16,11 +16,8 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import top.egon.cola.platform.tianquan.auth.starter.TianquanAuthProperties;
-import top.egon.cola.tianshi.zongren.domain.gateway.MultiDeviceSessionStore;
 import top.egon.cola.tianshi.zongren.domain.gateway.OtpStore;
-import top.egon.cola.tianshi.zongren.infrastructure.session.InMemoryMultiDeviceSessionStore;
 import top.egon.cola.tianshi.zongren.infrastructure.session.InMemoryOtpStore;
-import top.egon.cola.tianshi.zongren.infrastructure.session.RedissonMultiDeviceSessionStore;
 import top.egon.cola.tianshi.zongren.infrastructure.session.RedissonOtpStore;
 
 import javax.net.ssl.TrustManagerFactory;
@@ -52,24 +49,6 @@ public class ZongrenInfrastructureConfiguration {
                 .findAndRegisterModules()
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS)
                 .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
-    }
-
-    @Bean
-    public MultiDeviceSessionStore multiDeviceSessionStore(
-            TianquanAuthProperties tianquanAuthProperties,
-            ZongrenProperties zongrenProperties,
-            ObjectProvider<ObjectMapper> objectMapperProvider
-    ) {
-        TianquanAuthProperties.RedisProperties redis = tianquanAuthProperties.getRedis();
-        if (!redis.isEnabled()) {
-            log.info("Zongren C-end multi-device session store initialized in-memory (tianquan.auth.redis.enabled=false)");
-            return new InMemoryMultiDeviceSessionStore();
-        }
-        RedissonClient client = ensureRedissonClient(redis);
-        ObjectMapper mapper = objectMapperProvider.getIfAvailable(this::zongrenObjectMapper);
-        log.info("Zongren C-end multi-device session store connected to Redis (keyPrefix={})",
-                zongrenProperties.getRedis().getSessionKeyPrefix());
-        return new RedissonMultiDeviceSessionStore(client, mapper, zongrenProperties.getRedis().getSessionKeyPrefix());
     }
 
     @Bean

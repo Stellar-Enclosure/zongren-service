@@ -11,10 +11,6 @@ import top.egon.cola.platform.tianquan.auth.starter.datascope.TianquanDataScopeA
 import top.egon.cola.tianshi.zongren.common.ZongrenApiResponse;
 import top.egon.cola.tianshi.zongren.common.ZongrenBizException;
 import top.egon.cola.tianshi.zongren.common.ZongrenI18n;
-import top.egon.cola.tianshi.zongren.common.ZongrenOAuth2Exception;
-
-import java.util.LinkedHashMap;
-import java.util.Map;
 
 @RestControllerAdvice
 public class ZongrenGlobalExceptionHandler {
@@ -27,16 +23,6 @@ public class ZongrenGlobalExceptionHandler {
         String lang = request.getHeader(HttpHeaders.ACCEPT_LANGUAGE);
         return ResponseEntity.status(ex.getStatus())
                 .body(ZongrenApiResponse.fail(ex.getStatus(), ex.localizedMessage(lang)));
-    }
-
-    @ExceptionHandler(ZongrenOAuth2Exception.class)
-    public ResponseEntity<Map<String, Object>> handleOAuth2Exception(ZongrenOAuth2Exception ex) {
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("error", ex.getError());
-        body.put("error_description", ex.getErrorDescription());
-        return ResponseEntity.status(ex.getStatus())
-                .header(HttpHeaders.CACHE_CONTROL, "no-store")
-                .body(body);
     }
 
     @ExceptionHandler({TianquanDataScopeAccessDeniedException.class, AccessDeniedException.class})

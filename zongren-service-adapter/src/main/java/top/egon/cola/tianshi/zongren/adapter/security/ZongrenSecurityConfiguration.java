@@ -21,31 +21,36 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
+import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
-import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.security.web.access.AccessDeniedHandler;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.web.filter.OncePerRequestFilter;
 import top.egon.cola.platform.tianquan.auth.starter.TianquanAuthProperties;
-import top.egon.cola.platform.tianquan.auth.starter.TianquanJwtVerificationException;
-import top.egon.cola.platform.tianquan.auth.starter.TianquanJwtVerifier;
+import top.egon.cola.platform.tianquan.auth.starter.TianquanCustomerClaimsVO;
+import top.egon.cola.platform.tianquan.auth.starter.TianquanJwtAuthenticationConverter;
+import top.egon.cola.platform.tianquan.auth.starter.TianquanJwtAuthenticationToken;
 import top.egon.cola.platform.tianquan.auth.starter.TianquanVerifiedJwtVO;
 import top.egon.cola.platform.tianquan.auth.starter.datascope.TianquanDataScopeAccessDeniedException;
 import top.egon.cola.platform.tianquan.auth.starter.datascope.TianquanDataScopeContext;
 import top.egon.cola.platform.tianquan.auth.starter.datascope.TianquanDataScopeProvider;
 import top.egon.cola.platform.tianquan.auth.starter.datascope.TianquanMeDataScopeVO;
-import top.egon.cola.tianshi.zongren.application.ZongrenAuthApplicationService;
+import top.egon.cola.tianshi.zongren.application.ZongrenCustomerApplicationService;
 import top.egon.cola.tianshi.zongren.common.ZongrenApiResponse;
-import top.egon.cola.tianshi.zongren.common.ZongrenBizException;
 import top.egon.cola.tianshi.zongren.common.ZongrenI18n;
 import top.egon.cola.tianshi.zongren.facade.dto.AdminActorPrincipal;
 import top.egon.cola.tianshi.zongren.facade.dto.CustomerPrincipal;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
 import java.util.List;
 
 @Slf4j
@@ -53,58 +58,81 @@ import java.util.List;
 @EnableWebSecurity
 public class ZongrenSecurityConfiguration {
 
-    public static final String AUTHORITY_CUSTOMER = "PLANE_CUSTOMER";
-    public static final String AUTHORITY_ADMIN_STAFF = "PLANE_ADMIN_STAFF";
-    public static final String AUTHORITY_INTERNAL_M2M = "PLANE_INTERNAL_M2M";
-
     @Bean
     public SecurityFilterChain zongrenSecurityFilterChain(
             HttpSecurity http,
-            ZongrenAuthApplicationService zongrenAuthService,
-            TianquanJwtVerifier tianquanJwtVerifier,
+            JwtDecoder tianquanJwtDecoder,
+            TianquanJwtAuthenticationConverter tianquanJwtAuthenticationConverter,
             TianquanAuthProperties tianquanAuthProperties,
             ObjectProvider<TianquanDataScopeProvider> dataScopeProvider,
+            ZongrenCustomerApplicationService customerService,
             ObjectMapper objectMapper,
             Environment environment
     ) throws Exception {
-        ZongrenRealmFilter realmFilter = new ZongrenRealmFilter(
-                zongrenAuthService, tianquanJwtVerifier, tianquanAuthProperties, dataScopeProvider, objectMapper
+        AuthenticationEntryPoint authEntryPoint = (req, resp, authEx) ->
+                writeApiError(req, resp, objectMapper, 401, resolveMissingAuthKey(req));
+        AccessDeniedHandler deniedHandler = (req, resp, deniedEx) -> {
+            if (deniedEx instanceof TianquanDataScopeAccessDeniedException || hasRequiredPlaneAuthority(req)) {
+                writeApiError(req, resp, objectMapper, 403, "err.forbidden");
+                return;
+            }
+            writeApiError(req, resp, objectMapper, 401, resolveMissingAuthKey(req));
+        };
+
+        ZongrenPrincipalAndDataScopeFilter postBearerFilter = new ZongrenPrincipalAndDataScopeFilter(
+                tianquanAuthProperties, dataScopeProvider, customerService, objectMapper
         );
+
         http
                 .csrf(AbstractHttpConfigurer::disable)
                 .cors(cors -> cors.configurationSource(corsConfigurationSource(environment)))
                 .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .oauth2ResourceServer(oauth2 -> oauth2
+                        .jwt(jwt -> jwt
+                                .decoder(tianquanJwtDecoder)
+                                .jwtAuthenticationConverter(tianquanJwtAuthenticationConverter))
+                        .authenticationEntryPoint(authEntryPoint)
+                        .accessDeniedHandler(deniedHandler)
+                )
                 .authorizeHttpRequests(auth -> auth
                         .dispatcherTypeMatchers(DispatcherType.ERROR, DispatcherType.FORWARD).permitAll()
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                        .requestMatchers(HttpMethod.GET, "/oauth2/authorize").permitAll()
-                        .requestMatchers(
-                                "/error",
-                                "/actuator/**",
-                                "/v3/api-docs/**",
-                                "/.well-known/**",
-                                "/oauth2/jwks",
-                                "/oauth2/token",
-                                "/api/v1/zongren/app/auth/**"
-                        ).permitAll()
-                        .requestMatchers("/api/v1/zongren/admin/**").hasAuthority(AUTHORITY_ADMIN_STAFF)
-                        .requestMatchers("/api/v1/zongren/internal/**").hasAuthority(AUTHORITY_INTERNAL_M2M)
-                        .requestMatchers("/oauth2/authorize", "/api/v1/zongren/app/**").hasAuthority(AUTHORITY_CUSTOMER)
+                        .requestMatchers("/error", "/actuator/**", "/v3/api-docs/**").permitAll()
+                        .requestMatchers("/api/v1/zongren/admin/**").hasRole("TQ_WORKFORCE")
+                        .requestMatchers("/api/v1/zongren/internal/**").hasRole("TQ_M2M")
+                        .requestMatchers("/api/v1/zongren/app/**").hasRole("TQ_CUSTOMER")
                         .anyRequest().authenticated()
                 )
-                .addFilterBefore(realmFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterAfter(postBearerFilter, BearerTokenAuthenticationFilter.class)
                 .exceptionHandling(ex -> ex
-                        .authenticationEntryPoint((req, resp, authEx) ->
-                                writeApiError(req, resp, objectMapper, 401, resolveMissingAuthKey(req)))
-                        .accessDeniedHandler((req, resp, deniedEx) -> {
-                            if (deniedEx instanceof TianquanDataScopeAccessDeniedException) {
-                                writeApiError(req, resp, objectMapper, 403, "err.forbidden");
-                                return;
-                            }
-                            writeApiError(req, resp, objectMapper, 401, resolveMissingAuthKey(req));
-                        })
+                        .authenticationEntryPoint(authEntryPoint)
+                        .accessDeniedHandler(deniedHandler)
                 );
         return http.build();
+    }
+
+    private static boolean hasRequiredPlaneAuthority(HttpServletRequest req) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated()) {
+            return false;
+        }
+        String uri = req.getRequestURI();
+        String expectedRole;
+        if (uri != null && uri.startsWith("/api/v1/zongren/admin/")) {
+            expectedRole = TianquanJwtAuthenticationConverter.ROLE_TQ_WORKFORCE;
+        } else if (uri != null && uri.startsWith("/api/v1/zongren/internal/")) {
+            expectedRole = TianquanJwtAuthenticationConverter.ROLE_TQ_M2M;
+        } else if (uri != null && uri.startsWith("/api/v1/zongren/app/")) {
+            expectedRole = TianquanJwtAuthenticationConverter.ROLE_TQ_CUSTOMER;
+        } else {
+            return false;
+        }
+        for (GrantedAuthority authority : auth.getAuthorities()) {
+            if (expectedRole.equals(authority.getAuthority())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static CorsConfigurationSource corsConfigurationSource(Environment environment) {
@@ -154,25 +182,22 @@ public class ZongrenSecurityConfiguration {
         objectMapper.writeValue(resp.getOutputStream(), ZongrenApiResponse.fail(status, msg));
     }
 
-    static final class ZongrenRealmFilter extends OncePerRequestFilter {
+    static final class ZongrenPrincipalAndDataScopeFilter extends OncePerRequestFilter {
 
-        private final ZongrenAuthApplicationService zongrenAuthService;
-        private final TianquanJwtVerifier tianquanJwtVerifier;
         private final TianquanAuthProperties tianquanAuthProperties;
         private final ObjectProvider<TianquanDataScopeProvider> dataScopeProvider;
+        private final ZongrenCustomerApplicationService customerService;
         private final ObjectMapper objectMapper;
 
-        ZongrenRealmFilter(
-                ZongrenAuthApplicationService zongrenAuthService,
-                TianquanJwtVerifier tianquanJwtVerifier,
+        ZongrenPrincipalAndDataScopeFilter(
                 TianquanAuthProperties tianquanAuthProperties,
                 ObjectProvider<TianquanDataScopeProvider> dataScopeProvider,
+                ZongrenCustomerApplicationService customerService,
                 ObjectMapper objectMapper
         ) {
-            this.zongrenAuthService = zongrenAuthService;
-            this.tianquanJwtVerifier = tianquanJwtVerifier;
             this.tianquanAuthProperties = tianquanAuthProperties;
             this.dataScopeProvider = dataScopeProvider;
+            this.customerService = customerService;
             this.objectMapper = objectMapper;
         }
 
@@ -182,45 +207,65 @@ public class ZongrenSecurityConfiguration {
                 HttpServletResponse resp,
                 FilterChain chain
         ) throws ServletException, IOException {
-            String header = req.getHeader(HttpHeaders.AUTHORIZATION);
-            if (header == null || !header.startsWith("Bearer ")) {
-                chain.doFilter(req, resp);
-                return;
-            }
-            String token = header.substring(7).trim();
-            if (token.isEmpty()) {
+            Authentication current = SecurityContextHolder.getContext().getAuthentication();
+            if (!(current instanceof TianquanJwtAuthenticationToken tqAuth)) {
                 chain.doFilter(req, resp);
                 return;
             }
 
+            TianquanVerifiedJwtVO verified = tqAuth.getVerifiedJwt();
+            Collection<GrantedAuthority> authorities = tqAuth.getAuthorities();
+            String rawToken = tqAuth.getToken().getTokenValue();
             String uri = req.getRequestURI() == null ? "" : req.getRequestURI();
-            if (uri.startsWith("/api/v1/zongren/admin/")) {
-                authenticateAdminStaff(req, resp, chain, token);
-                return;
-            }
-            if (uri.startsWith("/api/v1/zongren/internal/")) {
-                authenticateInternalM2m(req, resp, chain, token);
-                return;
-            }
-            authenticateCustomerIfApplicable(req, resp, chain, uri, token);
-        }
 
-        private void authenticateAdminStaff(
-                HttpServletRequest req,
-                HttpServletResponse resp,
-                FilterChain chain,
-                String token
-        ) throws IOException, ServletException {
-            if (zongrenAuthService.isCustomerJwt(token)) {
-                writeApiError(req, resp, objectMapper, 401, "err.staff_auth_required");
-                return;
-            }
-            try {
-                TianquanVerifiedJwtVO verified = verifyTianquanToken(token);
-                if (verified.kind() != TianquanVerifiedJwtVO.TokenKind.USER_ACCESS) {
-                    writeApiError(req, resp, objectMapper, 401, "err.staff_auth_required");
+            if (verified.kind() == TianquanVerifiedJwtVO.TokenKind.CUSTOMER_ACCESS && verified.customer() != null) {
+                TianquanCustomerClaimsVO cust = verified.customer();
+                long tenantId = verified.tenantId() != null && verified.tenantId() > 0L ? verified.tenantId() : 1L;
+                if (uri.startsWith("/api/v1/zongren/app/") && customerService.isCustomerFrozen(tenantId, cust.customerId())) {
+                    SecurityContextHolder.clearContext();
+                    writeApiError(req, resp, objectMapper, 401, "err.session_revoked");
                     return;
                 }
+                String customerNo = tqAuth.getToken().getClaimAsString("cno");
+                CustomerPrincipal principal = new CustomerPrincipal(
+                        tenantId,
+                        cust.customerId(),
+                        customerNo == null ? "" : customerNo,
+                        cust.email(),
+                        cust.phone(),
+                        cust.nickname(),
+                        cust.eduVerified(),
+                        cust.appCode(),
+                        verified.channel(),
+                        cust.deviceId(),
+                        verified.sessionId(),
+                        verified.jti()
+                );
+                SecurityContextHolder.getContext().setAuthentication(
+                        UsernamePasswordAuthenticationToken.authenticated(principal, rawToken, authorities)
+                );
+                chain.doFilter(req, resp);
+                return;
+            }
+
+            if (verified.kind() == TianquanVerifiedJwtVO.TokenKind.SERVICE_ACCESS) {
+                AdminActorPrincipal actor = new AdminActorPrincipal(
+                        verified.tenantId(),
+                        null,
+                        verified.clientId(),
+                        false,
+                        true,
+                        verified.clientId(),
+                        verified.scopes()
+                );
+                SecurityContextHolder.getContext().setAuthentication(
+                        UsernamePasswordAuthenticationToken.authenticated(actor, rawToken, authorities)
+                );
+                chain.doFilter(req, resp);
+                return;
+            }
+
+            if (verified.kind() == TianquanVerifiedJwtVO.TokenKind.USER_ACCESS) {
                 AdminActorPrincipal actor = new AdminActorPrincipal(
                         verified.tenantId(),
                         verified.userId(),
@@ -230,10 +275,14 @@ public class ZongrenSecurityConfiguration {
                         null,
                         verified.scopes()
                 );
-                var auth = UsernamePasswordAuthenticationToken.authenticated(
-                        actor, token, List.of(new SimpleGrantedAuthority(AUTHORITY_ADMIN_STAFF))
+                SecurityContextHolder.getContext().setAuthentication(
+                        UsernamePasswordAuthenticationToken.authenticated(actor, rawToken, authorities)
                 );
-                SecurityContextHolder.getContext().setAuthentication(auth);
+
+                if (!uri.startsWith("/api/v1/zongren/admin/")) {
+                    chain.doFilter(req, resp);
+                    return;
+                }
 
                 TianquanMeDataScopeVO dataScope = null;
                 if (TianquanDataScopeContext.currentActor() == null
@@ -242,7 +291,7 @@ public class ZongrenSecurityConfiguration {
                     if (provider != null) {
                         String appCode = tianquanAuthProperties.getDataScope().getAppCode();
                         try {
-                            dataScope = provider.load(token, appCode).orElse(null);
+                            dataScope = provider.load(rawToken, appCode).orElse(null);
                         } catch (RuntimeException ex) {
                             if (tianquanAuthProperties.getDataScope().isFailClosed()) {
                                 log.warn("Failed to resolve Tianquan DataScope (failClosed=true): {}", ex.getMessage());
@@ -259,93 +308,21 @@ public class ZongrenSecurityConfiguration {
                         }
                     }
                 }
-                if (dataScope != null) {
-                    try (TianquanDataScopeContext.ScopeToken ignored = TianquanDataScopeContext.openActor(dataScope)) {
+                try {
+                    if (dataScope != null) {
+                        try (TianquanDataScopeContext.ScopeToken ignored = TianquanDataScopeContext.openActor(dataScope)) {
+                            chain.doFilter(req, resp);
+                        }
+                    } else {
                         chain.doFilter(req, resp);
                     }
-                } else {
-                    chain.doFilter(req, resp);
+                } finally {
+                    TianquanDataScopeContext.clear();
                 }
-            } catch (TianquanJwtVerificationException ex) {
-                writeApiError(req, resp, objectMapper, 401, "err.staff_auth_required");
-            }
-        }
-
-        private void authenticateInternalM2m(
-                HttpServletRequest req,
-                HttpServletResponse resp,
-                FilterChain chain,
-                String token
-        ) throws IOException, ServletException {
-            if (zongrenAuthService.isCustomerJwt(token)) {
-                writeApiError(req, resp, objectMapper, 401, "err.internal_auth_required");
                 return;
             }
-            try {
-                TianquanVerifiedJwtVO verified = verifyTianquanToken(token);
-                boolean allowed = verified.kind() == TianquanVerifiedJwtVO.TokenKind.SERVICE_ACCESS
-                        || (verified.kind() == TianquanVerifiedJwtVO.TokenKind.USER_ACCESS && verified.superAdmin());
-                if (!allowed) {
-                    writeApiError(req, resp, objectMapper, 401, "err.internal_auth_required");
-                    return;
-                }
-                AdminActorPrincipal actor = new AdminActorPrincipal(
-                        verified.tenantId(),
-                        verified.userId(),
-                        verified.username(),
-                        verified.superAdmin(),
-                        verified.kind() == TianquanVerifiedJwtVO.TokenKind.SERVICE_ACCESS,
-                        verified.clientId(),
-                        verified.scopes()
-                );
-                var auth = UsernamePasswordAuthenticationToken.authenticated(
-                        actor, token, List.of(new SimpleGrantedAuthority(AUTHORITY_INTERNAL_M2M))
-                );
-                SecurityContextHolder.getContext().setAuthentication(auth);
-                chain.doFilter(req, resp);
-            } catch (TianquanJwtVerificationException ex) {
-                writeApiError(req, resp, objectMapper, 401, "err.internal_auth_required");
-            }
-        }
 
-        private void authenticateCustomerIfApplicable(
-                HttpServletRequest req,
-                HttpServletResponse resp,
-                FilterChain chain,
-                String uri,
-                String token
-        ) throws IOException, ServletException {
-            boolean optionalAuthEndpoint = uri.startsWith("/api/v1/zongren/app/auth/")
-                    || ("GET".equalsIgnoreCase(req.getMethod()) && "/oauth2/authorize".equals(uri));
-            if (!zongrenAuthService.isCustomerJwt(token)) {
-                if (optionalAuthEndpoint) {
-                    chain.doFilter(req, resp);
-                    return;
-                }
-                writeApiError(req, resp, objectMapper, 401, "err.customer_auth_required");
-                return;
-            }
-            try {
-                CustomerPrincipal principal = zongrenAuthService.verifyCustomerAccessBearer(token);
-                var auth = UsernamePasswordAuthenticationToken.authenticated(
-                        principal, token, List.of(new SimpleGrantedAuthority(AUTHORITY_CUSTOMER))
-                );
-                SecurityContextHolder.getContext().setAuthentication(auth);
-                chain.doFilter(req, resp);
-            } catch (ZongrenBizException ex) {
-                if (optionalAuthEndpoint) {
-                    chain.doFilter(req, resp);
-                    return;
-                }
-                writeApiError(req, resp, objectMapper, ex.getStatus(), ex.getMessageKey());
-            }
-        }
-
-        private TianquanVerifiedJwtVO verifyTianquanToken(String token) {
-            if (tianquanAuthProperties.getRedis().isEnabled()) {
-                return tianquanJwtVerifier.verifyAccessToken(token);
-            }
-            return tianquanJwtVerifier.verifyAccessTokenSignatureOnly(token);
+            chain.doFilter(req, resp);
         }
     }
 }

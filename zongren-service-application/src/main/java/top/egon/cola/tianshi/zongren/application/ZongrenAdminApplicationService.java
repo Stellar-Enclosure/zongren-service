@@ -2,25 +2,27 @@ package top.egon.cola.tianshi.zongren.application;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import top.egon.cola.platform.tianquan.auth.starter.TianquanCustomerClaimsVO;
+import top.egon.cola.platform.tianquan.auth.starter.TianquanCustomerSessionRecordVO;
+import top.egon.cola.platform.tianquan.auth.starter.TianquanJwtVerificationException;
+import top.egon.cola.platform.tianquan.auth.starter.TianquanJwtVerifier;
+import top.egon.cola.platform.tianquan.auth.starter.TianquanSessionStore;
+import top.egon.cola.platform.tianquan.auth.starter.TianquanVerifiedJwtVO;
 import top.egon.cola.tianshi.zongren.common.ZongrenBizException;
 import top.egon.cola.tianshi.zongren.common.ZongrenPageData;
 import top.egon.cola.tianshi.zongren.domain.gateway.ClientAppGateway;
 import top.egon.cola.tianshi.zongren.domain.gateway.CustomerGateway;
-import top.egon.cola.tianshi.zongren.domain.gateway.CustomerJwtGateway;
 import top.egon.cola.tianshi.zongren.domain.gateway.DeviceSessionGateway;
-import top.egon.cola.tianshi.zongren.domain.gateway.MultiDeviceSessionStore;
-import top.egon.cola.tianshi.zongren.domain.model.ActiveDeviceSlot;
 import top.egon.cola.tianshi.zongren.domain.model.ClientApp;
 import top.egon.cola.tianshi.zongren.domain.model.Customer;
 import top.egon.cola.tianshi.zongren.domain.model.CustomerQueryFilter;
 import top.egon.cola.tianshi.zongren.domain.model.DeviceSession;
 import top.egon.cola.tianshi.zongren.domain.model.OverviewStats;
-import top.egon.cola.tianshi.zongren.domain.model.VerifiedCustomerToken;
-import top.egon.cola.tianshi.zongren.domain.policy.ChannelAndDevicePolicy;
 import top.egon.cola.tianshi.zongren.facade.dto.AdminCustomerDetailView;
 import top.egon.cola.tianshi.zongren.facade.dto.AdminOverviewView;
 import top.egon.cola.tianshi.zongren.facade.dto.AdminSessionView;
 import top.egon.cola.tianshi.zongren.facade.dto.ClientAppView;
+import top.egon.cola.tianshi.zongren.facade.dto.CustomerDeviceView;
 import top.egon.cola.tianshi.zongren.facade.dto.CustomerProfileView;
 import top.egon.cola.tianshi.zongren.facade.dto.InternalCustomerSummaryView;
 import top.egon.cola.tianshi.zongren.facade.dto.SaveClientAppRequest;
@@ -31,12 +33,16 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 @Service
 @RequiredArgsConstructor
@@ -50,8 +56,8 @@ public class ZongrenAdminApplicationService {
     private final CustomerGateway customerGateway;
     private final ClientAppGateway clientAppGateway;
     private final DeviceSessionGateway deviceSessionGateway;
-    private final MultiDeviceSessionStore multiDeviceSessionStore;
-    private final CustomerJwtGateway customerJwtGateway;
+    private final TianquanSessionStore tianquanSessionStore;
+    private final TianquanJwtVerifier tianquanJwtVerifier;
     private final Clock clock;
 
     public AdminOverviewView getOverview(long tenantId, Integer requestedDays) {
@@ -156,15 +162,32 @@ public class ZongrenAdminApplicationService {
         Customer customer = customerGateway.findById(tenantId, customerId)
                 .orElseThrow(() -> new ZongrenBizException(404, "err.customer_not_found"));
         Instant now = clock.instant();
-        Map<String, ActiveDeviceSlot> activeSlots = multiDeviceSessionStore.listActiveSlots(
-                tenantId, customerId, now.getEpochSecond()
-        );
+        Map<String, TianquanCustomerSessionRecordVO> activeSlots =
+                tianquanSessionStore.listCustomerDeviceSessions(tenantId, customerId);
         var identities = customerGateway.listIdentities(tenantId, customerId).stream()
                 .map(ZongrenViewAssembler::toIdentityView)
                 .toList();
-        var devices = deviceSessionGateway.listByCustomer(tenantId, customerId).stream()
-                .map(s -> ZongrenViewAssembler.toDeviceView(s, activeSlots, null, now))
-                .toList();
+
+        List<DeviceSession> dbSessions = deviceSessionGateway.listByCustomer(tenantId, customerId);
+        Map<String, DeviceSession> dbBySid = new LinkedHashMap<>();
+        for (DeviceSession db : dbSessions) {
+            if (db.getSessionId() != null && !db.getSessionId().isBlank()) {
+                dbBySid.putIfAbsent(db.getSessionId(), db);
+            }
+        }
+
+        List<CustomerDeviceView> devices = new ArrayList<>();
+        Set<String> seenSessionIds = new HashSet<>();
+        for (TianquanCustomerSessionRecordVO rec : activeSlots.values()) {
+            devices.add(ZongrenViewAssembler.toDeviceViewFromActiveRecord(rec, dbBySid.get(rec.sid()), null, now));
+            seenSessionIds.add(rec.sid());
+        }
+        for (DeviceSession db : dbSessions) {
+            if (!seenSessionIds.contains(db.getSessionId())) {
+                devices.add(ZongrenViewAssembler.toDeviceViewFromDbSession(db, activeSlots, null, now));
+            }
+        }
+
         return new AdminCustomerDetailView(
                 ZongrenViewAssembler.toProfileView(customer),
                 identities,
@@ -177,7 +200,9 @@ public class ZongrenAdminApplicationService {
             throw new ZongrenBizException(400, "err.bad_request");
         }
         String normalizedStatus = request.status().trim().toUpperCase(Locale.ROOT);
-        if (!"ACTIVE".equals(normalizedStatus) && !"SUSPENDED".equals(normalizedStatus)) {
+        if (!"ACTIVE".equals(normalizedStatus)
+                && !"FROZEN".equals(normalizedStatus)
+                && !"SUSPENDED".equals(normalizedStatus)) {
             throw new ZongrenBizException(400, "err.bad_request");
         }
         customerGateway.findById(tenantId, customerId)
@@ -186,11 +211,11 @@ public class ZongrenAdminApplicationService {
         Instant now = clock.instant();
         Customer updated = customerGateway.updateStatus(tenantId, customerId, normalizedStatus, now);
 
-        if ("SUSPENDED".equals(normalizedStatus)) {
+        if (!"ACTIVE".equals(normalizedStatus)) {
             String reason = (request.reason() != null && !request.reason().isBlank())
-                    ? "ADMIN_SUSPENDED:" + request.reason().trim()
-                    : "ADMIN_SUSPENDED";
-            multiDeviceSessionStore.removeAllSlots(tenantId, customerId);
+                    ? "ADMIN_" + normalizedStatus + ":" + request.reason().trim()
+                    : "ADMIN_" + normalizedStatus;
+            tianquanSessionStore.revokeAllCustomerSessions(tenantId, customerId);
             deviceSessionGateway.revokeAllByCustomer(tenantId, customerId, reason, now);
         }
         return ZongrenViewAssembler.toProfileView(updated);
@@ -263,14 +288,13 @@ public class ZongrenAdminApplicationService {
 
     public List<AdminSessionView> listSessions(long tenantId, String email, String appCode, boolean activeOnly) {
         Instant now = clock.instant();
-        long nowSec = now.getEpochSecond();
         List<DeviceSession> rows = deviceSessionGateway.queryAdminSessions(tenantId, email, appCode, activeOnly, now);
-        Map<Long, Map<String, ActiveDeviceSlot>> slotCache = new HashMap<>();
+        Map<Long, Map<String, TianquanCustomerSessionRecordVO>> slotCache = new HashMap<>();
         return rows.stream()
                 .map(row -> {
-                    Map<String, ActiveDeviceSlot> slots = slotCache.computeIfAbsent(
+                    Map<String, TianquanCustomerSessionRecordVO> slots = slotCache.computeIfAbsent(
                             row.getCustomerId(),
-                            cid -> multiDeviceSessionStore.listActiveSlots(tenantId, cid, nowSec)
+                            cid -> tianquanSessionStore.listCustomerDeviceSessions(tenantId, cid)
                     );
                     return ZongrenViewAssembler.toAdminSessionView(row, slots, now);
                 })
@@ -279,13 +303,43 @@ public class ZongrenAdminApplicationService {
     }
 
     public void revokeSession(long tenantId, String sessionId) {
-        DeviceSession session = deviceSessionGateway.findBySessionId(sessionId)
-                .filter(s -> s.getTenantId() != null && s.getTenantId() == tenantId)
-                .orElseThrow(() -> new ZongrenBizException(404, "err.session_not_found"));
+        revokeSession(tenantId, sessionId, null);
+    }
 
+    public void revokeSession(long tenantId, String sessionId, Long optionalCustomerId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            throw new ZongrenBizException(400, "err.bad_request");
+        }
+        String trimmedSid = sessionId.trim();
         Instant now = clock.instant();
-        deviceSessionGateway.revokeBySessionId(session.getSessionId(), "ADMIN_FORCE_REVOKED", now);
-        multiDeviceSessionStore.removeBySessionId(tenantId, session.getCustomerId(), session.getSessionId());
+
+        Optional<DeviceSession> dbSessionOpt = deviceSessionGateway.findBySessionId(trimmedSid)
+                .filter(s -> s.getTenantId() != null && s.getTenantId() == tenantId);
+        if (dbSessionOpt.isPresent()) {
+            DeviceSession session = dbSessionOpt.get();
+            deviceSessionGateway.revokeBySessionId(session.getSessionId(), "ADMIN_FORCE_REVOKED", now);
+            tianquanSessionStore.revokeCustomerSessionById(tenantId, session.getCustomerId(), session.getSessionId());
+            return;
+        }
+
+        if (optionalCustomerId != null && optionalCustomerId > 0L) {
+            Customer customer = customerGateway.findById(tenantId, optionalCustomerId)
+                    .orElseThrow(() -> new ZongrenBizException(404, "err.session_not_found"));
+            if (!tianquanSessionStore.revokeCustomerSessionById(tenantId, customer.getId(), trimmedSid)) {
+                throw new ZongrenBizException(404, "err.session_not_found");
+            }
+            return;
+        }
+
+        ZongrenPageData<Customer> page = customerGateway.queryPage(
+                new CustomerQueryFilter(tenantId, null, null, null, null, 1, 500)
+        );
+        for (Customer customer : page.records()) {
+            if (tianquanSessionStore.revokeCustomerSessionById(tenantId, customer.getId(), trimmedSid)) {
+                return;
+            }
+        }
+        throw new ZongrenBizException(404, "err.session_not_found");
     }
 
     public InternalCustomerSummaryView getInternalCustomerSummary(long tenantId, long customerId) {
@@ -318,32 +372,30 @@ public class ZongrenAdminApplicationService {
             return TokenIntrospectView.inactive("TOKEN_MISSING");
         }
         String trimmed = rawToken.trim();
-        if (!customerJwtGateway.isCustomerJwt(trimmed)) {
-            return TokenIntrospectView.inactive("NOT_CUSTOMER_TOKEN");
-        }
-        Instant now = clock.instant();
-        final VerifiedCustomerToken verified;
+        final TianquanVerifiedJwtVO verified;
         try {
-            verified = customerJwtGateway.verifyAccessToken(trimmed, now);
-        } catch (ZongrenBizException ex) {
+            verified = tianquanJwtVerifier.verifyAccessTokenSignatureOnly(trimmed);
+        } catch (TianquanJwtVerificationException ex) {
             return TokenIntrospectView.inactive("TOKEN_INVALID");
         }
+        if (verified.kind() != TianquanVerifiedJwtVO.TokenKind.CUSTOMER_ACCESS || verified.customer() == null) {
+            return TokenIntrospectView.inactive("NOT_CUSTOMER_TOKEN");
+        }
+        TianquanCustomerClaimsVO custClaims = verified.customer();
+        long tenantId = verified.tenantId() != null && verified.tenantId() > 0L ? verified.tenantId() : 1L;
+        long customerId = custClaims.customerId();
+        String channel = TianquanCustomerSessionRecordVO.normalizeTocChannel(verified.channel());
+        String deviceId = TianquanCustomerSessionRecordVO.normalizeDeviceId(custClaims.deviceId());
+        Instant now = clock.instant();
 
-        String channel = ChannelAndDevicePolicy.normalizeChannel(verified.channel());
-        String deviceId = ChannelAndDevicePolicy.normalizeDeviceId(verified.deviceId());
-        String slotField = ChannelAndDevicePolicy.buildSlotField(channel, deviceId);
-        boolean slotActive = multiDeviceSessionStore.isAccessTokenActive(
-                verified.tenantId(),
-                verified.customerId(),
-                slotField,
-                verified.jti(),
-                now.getEpochSecond()
+        boolean slotActive = tianquanSessionStore.isCustomerAccessTokenActive(
+                tenantId, customerId, channel, deviceId, verified.jti(), now.getEpochSecond()
         );
         if (!slotActive) {
             return TokenIntrospectView.inactive("SESSION_REVOKED");
         }
 
-        Customer customer = customerGateway.findById(verified.tenantId(), verified.customerId()).orElse(null);
+        Customer customer = customerGateway.findById(tenantId, customerId).orElse(null);
         if (customer == null) {
             return TokenIntrospectView.inactive("CUSTOMER_NOT_FOUND");
         }
@@ -365,7 +417,7 @@ public class ZongrenAdminApplicationService {
                 customer.isEduVerified(),
                 customer.getEduDomain(),
                 customer.getStatus(),
-                verified.appCode(),
+                custClaims.appCode(),
                 channel,
                 deviceId,
                 verified.sessionId(),

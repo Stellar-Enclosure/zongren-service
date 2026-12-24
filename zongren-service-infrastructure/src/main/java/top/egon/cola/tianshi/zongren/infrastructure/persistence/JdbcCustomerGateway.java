@@ -431,7 +431,7 @@ public class JdbcCustomerGateway implements CustomerGateway {
 
         long total = count("SELECT COUNT(*) FROM zr_customer WHERE tenant_id = ?", tenantId);
         long active = count("SELECT COUNT(*) FROM zr_customer WHERE tenant_id = ? AND status = 'ACTIVE'", tenantId);
-        long suspended = count("SELECT COUNT(*) FROM zr_customer WHERE tenant_id = ? AND status = 'SUSPENDED'", tenantId);
+        long suspended = count("SELECT COUNT(*) FROM zr_customer WHERE tenant_id = ? AND status IN ('SUSPENDED', 'FROZEN')", tenantId);
         long edu = count("SELECT COUNT(*) FROM zr_customer WHERE tenant_id = ? AND edu_verified = TRUE", tenantId);
         long passwordConfigured = count(
                 "SELECT COUNT(*) FROM zr_customer WHERE tenant_id = ? AND password_hash <> ''",
