@@ -97,6 +97,7 @@ class TianquanTestJwtHelper {
             JWTClaimsSet claims = new JWTClaimsSet.Builder()
                     .issuer(TQ_ISSUER)
                     .subject(String.valueOf(userId))
+                    .audience(List.of("zongren"))
                     .jwtID(jti)
                     .issueTime(Date.from(now))
                     .expirationTime(Date.from(exp))

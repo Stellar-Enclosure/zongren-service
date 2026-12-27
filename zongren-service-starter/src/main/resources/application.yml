@@ -71,7 +71,7 @@ tianquan:
     issuer: ${TIANQUAN_AUTH_ISSUER:https://tianquan.stellar.internal}
     jwks-uri: ${TIANQUAN_AUTH_JWKS_URI:http://tianquan-service.ziwei-test.svc.cluster.local:18120/oauth2/jwks}
     token-uri: ${TIANQUAN_AUTH_TOKEN_URI:http://tianquan-service.ziwei-test.svc.cluster.local:18120/oauth2/token}
-    audience: ${TIANQUAN_AUTH_AUDIENCE:}
+    audience: ${TIANQUAN_AUTH_AUDIENCE:zongren}
     customer-audience: ${TIANQUAN_AUTH_CUSTOMER_AUDIENCE:stellar-toc}
     trust-cert-path: ${TIANQUAN_AUTH_TRUST_CERT_PATH:/etc/stellar/trust/ca.crt}
     data-scope:
